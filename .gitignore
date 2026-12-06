@@ -8,3 +8,4 @@ __pycache__/
 !.env.example
 .vercel/
 .DS_Store
+*.tsbuildinfo
