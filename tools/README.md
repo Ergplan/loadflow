@@ -33,3 +33,12 @@ python3 tools/review_openai.py --dry-run   # what would be sent, no API call
 ```
 
 `--model` picks the model (default `$OPENAI_REVIEW_MODEL`, else `gpt-5`). Standard library only. Don't paste the key into chat or commit it.
+
+## studio_e2e.py — end-to-end test of the Studio
+
+Drives the Studio in a headless browser: every menu item, typed command and view on the practice grid, the NZ South Island case and an uploaded v35 RAW, then reports page errors, console errors, failed engine requests and ERROR lines in the output window. Screenshots and `report.json` go to `--out`.
+
+```
+pip install playwright && playwright install chromium
+python3 tools/studio_e2e.py --url http://localhost:5173 --out /tmp/e2e
+```

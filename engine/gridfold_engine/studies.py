@@ -14,7 +14,7 @@ def pv_curve(spec: dict, step: float = 0.05, max_scale: float = 3.0, monitor: li
     while s <= max_scale + 1e-9:
         if progress:
             progress(min(k, 40), 40, f"Load at {s * 100:.0f}% of the case")
-        r = E.run_loadflow({**spec, "const_power": True, "load_scale": s * float(spec.get("load_scale", 1.0) or 1.0)})
+        r = E.run_loadflow({**spec, "solver": {**(spec.get("solver") or {}), "flat_start": False}, "const_power": True, "load_scale": s * float(spec.get("load_scale", 1.0) or 1.0)})
         if not r.get("converged"):
             break
         points.append((s, r)); last = r
@@ -25,7 +25,7 @@ def pv_curve(spec: dict, step: float = 0.05, max_scale: float = 3.0, monitor: li
     lo, hi = points[-1][0], points[-1][0] + step
     for _ in range(3):
         mid = (lo + hi) / 2
-        r = E.run_loadflow({**spec, "const_power": True, "load_scale": mid * float(spec.get("load_scale", 1.0) or 1.0)})
+        r = E.run_loadflow({**spec, "solver": {**(spec.get("solver") or {}), "flat_start": False}, "const_power": True, "load_scale": mid * float(spec.get("load_scale", 1.0) or 1.0)})
         if r.get("converged"):
             points.append((mid, r)); lo = mid
         else:

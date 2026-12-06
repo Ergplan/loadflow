@@ -46,6 +46,7 @@ export function Studio({ engine }: { engine: EngineState }) {
   const [ev, setEv] = useState({ type: "fault", bus: "", line: "", gen: "", t: 1, duration: 0.1, tf: 10 });
   const logRef = useRef<HTMLPreElement>(null);
   const [studies, setStudies] = useState<Record<string, any>>({});
+  const sol = lf?.converged ? lf : null;            // views that read results need a converged solution
   const [studyKind, setStudyKind] = useState("dcpf");
   const [pinned, setPinned] = useState<any>(null);
   const [runs, setRuns] = useState<AgentRun[]>([]);
@@ -84,6 +85,13 @@ export function Studio({ engine }: { engine: EngineState }) {
   useEffect(() => {
     setT(null); setLf(null); setN1(null); setSc(null); setDyn(null); setEdits({}); setSel(null); setSolvedWith("{}"); setStudies({}); setPinned(null); setSeq({ trafo: {}, branch: {} });
     say(`Opening ${source.kind === "stock" ? source.key : source.name || "uploaded case"}…`);
+    // results views of the last case have nothing to show now
+    setView((v) => (v === "study" || v === "n1" || v === "sc" ? "diagram" : v));
+    // branch ratings and load level belong to a case: start the new one as it is in its file
+    if (opts.rating || opts.load_pct !== 100) {
+      say(`Rating for unrated branches and load scaling reset for the new case (were ${opts.rating || 0} MVA, ${opts.load_pct}%).`);
+      setOpts((o) => ({ ...o, rating: 0, load_pct: 100 }));
+    }
     networkTables({ source }).then((tt) => {
       setT(tt);
       const real = tt.buses.filter((b) => !isStar(b));
@@ -162,7 +170,7 @@ export function Studio({ engine }: { engine: EngineState }) {
     say(...r.log, `Downloaded ${r.filename}.`);
   }
   function compare() {
-    if (!pinned || !lf) { say(pinned ? "Solve the load flow to compare it with the pinned one." : "Pin a solution first (type 'pin' after solving)."); return; }
+    if (!pinned || !sol) { say(pinned ? "Solve the load flow to compare it with the pinned one." : "Pin a solution first (type 'pin' after solving)."); return; }
     const rows: any[] = [];
     const pv: Record<string, any> = Object.fromEntries(pinned.buses.map((b: any) => [String(b.idx), b]));
     for (const b of lf.buses) { const o = pv[String(b.idx)]; if (o && Math.abs(b.v - o.v) >= 0.001) rows.push({ what: `${busLabel(busById[String(b.idx)])}`, kind: "V (pu)", ref: o.v, now: b.v, diff: b.v - o.v }); }
@@ -251,7 +259,7 @@ export function Studio({ engine }: { engine: EngineState }) {
       case "scale": setOpts((o) => ({ ...o, load_pct: c.pct })); say(`Loads set to ${c.pct}% (solve to apply).`); break;
       case "open": { const q = c.q.toLowerCase(); const hit = stock.find((x) => x.key.toLowerCase().includes(q) || x.label.toLowerCase().includes(q)); if (hit) setSource({ kind: "stock", key: hit.key }); else say(`No built-in case matches "${c.q}".`); break; }
       case "save": await saveRaw(c.solved); break;
-      case "pin": if (lf) { setPinned(lf); say("Pinned this solution. Change data or options, solve, then type 'compare'."); } else say("Solve first, then pin."); break;
+      case "pin": if (sol) { setPinned(lf); say("Pinned this solution. Change data or options, solve, then type 'compare'."); } else say("Solve first, then pin."); break;
       case "compare": compare(); break;
       case "dyn": setView("dyn"); break;
       case "diagram": setView("diagram"); break;
@@ -416,7 +424,7 @@ export function Studio({ engine }: { engine: EngineState }) {
                 <select value={vmode} onChange={(e) => setVmode(e.target.value as any)}><option value="pu">pu</option><option value="kv">kV</option></select>
                 <span className="note">Click a bus to select · double-click to centre the diagram on it · drag to move · Ctrl + wheel to zoom</span>
               </div>
-              <SingleLine t={t} lf={lf} selected={sel} onSelect={pick} focus={focus}
+              <SingleLine t={t} lf={sol} selected={sel} onSelect={pick} focus={focus}
                 onFocus={(id) => { setSel(id); setFocus({ bus: id, depth: focus?.depth || 2 }); }} ann={ann} vmode={vmode} height={640} />
               <div className="legend">
                 <span><i style={{ background: "var(--power)" }} />V in band</span><span><i style={{ background: "var(--data)" }} />Low</span>
@@ -431,7 +439,7 @@ export function Studio({ engine }: { engine: EngineState }) {
                 {SHEETS.map(([k, l]) => <button key={k} aria-pressed={sheet === k} onClick={() => setSheet(k)}>{l}</button>)}
                 {nEdits > 0 && <>{solvedWith !== JSON.stringify(edits) && <button className="go" onClick={solve}>Apply {nEdits} change(s) and solve</button>}<button onClick={() => setEdits({})}>Undo all changes</button></>}
               </div>
-              <Spreadsheet t={t} lf={lf} sheet={sheet} edits={edits} setEdits={setEdits} sel={sel} onSel={(id) => setSel(id)} />
+              <Spreadsheet t={t} lf={sol} sheet={sheet} edits={edits} setEdits={setEdits} sel={sel} onSel={(id) => setSel(id)} />
             </>
           )}
           {t && view === "report" && <Reports t={t} lf={lf} sel={sel} onSel={setSel} solve={solve} />}
@@ -655,6 +663,11 @@ function areaTotals(t: Tables, lf: any) {
 function Reports({ t, lf, sel, onSel, solve }: { t: Tables; lf: any; sel: string | null; onSel: (id: string) => void; solve: () => void }) {
   const [rep, setRep] = useState<"bus" | "limits" | "summary">("bus");
   if (!lf) return <div className="st-empty">Solve the load flow first. <button className="btn btn-primary" onClick={solve}>▶ Solve</button></div>;
+  if (!lf.converged) return (
+    <div style={{ overflow: "auto" }}>
+      <div className="banner bad" style={{ margin: 14 }}>The load flow did not converge, so there are no results to report. Check the log below, the data changes and the solution options (a flat start or very high load scaling are the usual causes), then solve again.</div>
+      <pre className="rpt">{(lf.log || []).join("\n")}</pre>
+    </div>);
   return (
     <>
       <div className="st-sub st-tabs">

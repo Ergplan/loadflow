@@ -230,7 +230,10 @@ def build_system(spec: dict, events: list[dict] | None = None,
                           Sn=ss.config.mva, p0=0.0, q0=0.0, v0=float(probe["v"]), qmax=99.0, qmin=-99.0,
                           pmax=1e-4, pmin=-1e-4))
 
-    if (spec.get("solver") or {}).get("flat_start"):
+    # a flat start is a load-flow option; other studies (N-1, faults, curves) start from the case
+    # voltages, as PSS/E's ACCC starts from the base solution
+    if (spec.get("solver") or {}).get("flat_start") and spec.get("_flat_ok"):
+        ss._case_va = (list(ss.Bus.v0.v), list(ss.Bus.a0.v))      # to fall back to if the flat start fails
         ss.Bus.v0.v = [1.0] * ss.Bus.n
         ss.Bus.a0.v = [0.0] * ss.Bus.n
 
@@ -739,6 +742,47 @@ def _setup_regulation(ss, spec):
     ss._n_remote = n_remote
 
 
+def _flat_trial(ss, spec):
+    """Try the flat start on a separate copy of the system, so a diverging attempt
+    (which can leave loads switched to constant impedance) does not touch `ss`.
+    Converged: start `ss` from that solution. Failed: start from the stored
+    voltages, as PSS/E users then would, and record it."""
+    case_va, ss._case_va = ss._case_va, None
+    trial = build_system({**spec, "_flat_ok": True, "solver": {**(spec.get("solver") or {}), "flat_start": True}})
+    trial._case_va = None
+    _dc_angles(trial, spec)
+    trial.PFlow.config.max_iter = ss.PFlow.config.max_iter
+    trial.PFlow.run()
+    ss._dc_start = True
+    ss._topology_notes = list(getattr(ss, "_topology_notes", [])) + ["Flat start: voltages 1 pu, angles from a DC load flow."]
+    if trial.PFlow.converged:
+        ss.Bus.v0.v = [float(x) for x in trial.Bus.v.v]
+        ss.Bus.a0.v = [float(x) for x in trial.Bus.a.v]
+    else:
+        ss._flat_failed = int(trial.PFlow.niter or 0)
+        ss.Bus.v0.v, ss.Bus.a0.v = case_va
+
+
+def _dc_angles(ss, spec):
+    """Flat start the way large cases need it: 1 pu voltages, angles from a DC load flow.
+    Newton from zero angles often fails on a long, heavily loaded network."""
+    ss._dc_start = True
+    try:
+        from .linear import _Net
+        net = _Net({**spec, "solver": {**(spec.get("solver") or {}), "flat_start": False}})
+        th = net.solve(net.P)
+    except Exception:  # noqa: BLE001 - fall back to zero angles
+        return
+    pos = {b: k for k, b in enumerate(net.bus_ids)}
+    a0 = list(ss.Bus.a0.v)
+    for k, b in enumerate(ss.Bus.idx.v):
+        j = pos.get(str(b))
+        if j is not None:
+            a0[k] = float(th[j])
+    ss.Bus.a0.v = a0
+    ss.Bus.v0.v = [1.0] * ss.Bus.n
+
+
 def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int = 150,
              spec: dict | None = None, warm: bool = False) -> bool:
     """
@@ -753,6 +797,8 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     this solution.
     """
     pv = ss.PV
+    if not warm and spec is not None and getattr(ss, "_case_va", None) is not None:
+        _flat_trial(ss, spec)            # before the set points below read the starting voltages
     if not hasattr(ss, "_v0_sched"):
         ss._v0_sched = np.array(pv.v0.v, dtype=float).copy()
         if spec is not None and not hasattr(ss, "_reg_bus"):
@@ -985,6 +1031,7 @@ def _shunt_p(ss, v):
 
 def run_loadflow(spec: dict) -> dict:
     t0 = time.time()
+    spec = {**spec, "_flat_ok": True}
     ss = build_system(spec)
     sol = spec.get("solver") or {}
     if sol.get("tol"):
@@ -993,6 +1040,7 @@ def run_loadflow(spec: dict) -> dict:
         ss.PFlow.config.max_iter = int(sol["max_iter"])
     var_limits = bool(sol.get("var_limits", spec.get("pv2pq", True)))
     ok = solve_pf(ss, var_limits, spec=spec)
+    flat_failed = getattr(ss, "_flat_failed", None)
     adj = None
     if ok and (sol.get("adjust_taps") or sol.get("adjust_shunts")):
         adj = _adjust(ss, spec, bool(sol.get("adjust_taps")), bool(sol.get("adjust_shunts")), var_limits)
@@ -1000,6 +1048,10 @@ def run_loadflow(spec: dict) -> dict:
     if adj is not None:
         res["adjustment"] = adj
     res["log"] = _solution_log(ss, spec, res, var_limits, time.time() - t0)
+    if flat_failed is not None:
+        res["flat_start_failed"] = True
+        res["log"].insert(1, f"Flat start (1 pu, DC angles) did not converge after {flat_failed} iterations, so the "
+                             "case was solved from its stored voltages instead.")
     if not res["converged"]:
         res["message"] = ("Load flow did not converge. Common causes: too much load or "
                           "generation for the network, an islanded bus, or a very long "

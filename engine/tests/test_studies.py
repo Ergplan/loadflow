@@ -66,3 +66,15 @@ def test_qv_curve_finds_the_bottom(practice):
 def test_data_checks_runs(practice):
     r = S.data_checks(practice)
     assert "items" in r and isinstance(r["log"], list)
+
+
+def test_flat_start_falls_back_and_says_so():
+    nz = {"source": {"kind": "stock", "key": "nz_si_peak"}}
+    base = E.run_loadflow(nz)
+    r = E.run_loadflow({**nz, "solver": {"flat_start": True}})
+    assert r["converged"] and r.get("flat_start_failed")
+    assert any("Flat start" in line for line in r["log"])
+    va = {str(b["idx"]): b["v"] for b in base["buses"]}
+    assert max(abs(va[str(b["idx"])] - b["v"]) for b in r["buses"]) < 1e-6
+    c = E.run_contingency({**nz, "solver": {"flat_start": True}}, True, 60, "44960", 1)
+    assert c["results"]                                  # other studies get the same fallback
