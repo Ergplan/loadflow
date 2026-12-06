@@ -3,7 +3,7 @@
 // from saved results in /demo, so the site always has something to show.
 
 export type Bus = { idx: number | string; name: string; display?: string; Vn: number; area?: unknown };
-export type Line = { idx: string; name: string; bus1: number | string; bus2: number | string; trafo: boolean; rate: number | null; x: number; r: number; b: number };
+export type Line = { idx: string; name: string; bus1: number | string; bus2: number | string; trafo: boolean; rate: number | null; x: number; r: number; b: number; u?: number };
 export type Gen = { idx: string; name: string; type: string; bus: number | string; p_mw: number; dyn: { model: string; idx: string } | null };
 export type Case = {
   label: string; mva: number; freq: number; buses: Bus[]; lines: Line[]; gens: Gen[];

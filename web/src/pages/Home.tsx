@@ -1,4 +1,6 @@
-import { DEMOS } from "../api";
+import { useEffect, useState } from "react";
+import { DEMOS, type Case } from "../api";
+import { IsoMap } from "../components/IsoMap";
 import type { EngineState } from "../App";
 import { T } from "../components/ui";
 import { LEARN } from "../content/learn";
@@ -25,6 +27,8 @@ const QUESTIONS = [
 ];
 
 export function Home({ engine }: { engine: EngineState }) {
+  const [grid, setGrid] = useState<Case | null>(null);
+  useEffect(() => { fetch("/demo/practice-case.json").then((r) => r.json()).then(setGrid).catch(() => setGrid(null)); }, []);
   return (
     <>
       <section className="section">
@@ -41,6 +45,12 @@ export function Home({ engine }: { engine: EngineState }) {
               <b>The calculation engine is offline right now.</b> You can still read the example answers below and the
               Grid basics pages. New checks will run when the engine is back.
             </div>
+          )}
+          {grid && (
+            <figure className="hero-grid">
+              <IsoMap c={grid} bare />
+              <figcaption className="note">The practice grid: 14 substations, five power stations and the towns they supply. Every check can be tried on it.</figcaption>
+            </figure>
           )}
         </div>
       </section>

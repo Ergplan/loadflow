@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Case } from "../api";
+import { IsoMap, ISO_MAX_BUSES } from "./IsoMap";
 
 type Props = {
   c: Case;
@@ -11,11 +12,47 @@ type Props = {
   onPick?: (bus: string) => void;
   tall?: boolean;
   limits?: { vmin: number; vmax: number };
+  /** type of the new plant or load, for its figure in the isometric view */
+  newKind?: string;
 };
+
+type View = "iso" | "diagram";
+
+/** The network picture, as an isometric illustration (default for up to 250 substations) or a plain diagram. */
+export function NetworkMap(props: Props) {
+  const big = props.c.buses.length > ISO_MAX_BUSES;
+  const [view, setView] = useState<View>(() => {
+    try { return (localStorage.getItem("gf-mapview") as View) || "iso"; } catch { return "iso"; }
+  });
+  const v: View = big ? "diagram" : view;
+  const pick = (x: View) => { setView(x); try { localStorage.setItem("gf-mapview", x); } catch { /* private mode */ } };
+  return (
+    <div>
+      <div className="mapbar no-print">
+        <div className="seg" role="group" aria-label="Map style">
+          <button aria-pressed={v === "iso"} disabled={big} onClick={() => pick("iso")}>3D view</button>
+          <button aria-pressed={v === "diagram"} onClick={() => pick("diagram")}>Diagram</button>
+        </div>
+        <span className="note" style={{ margin: 0 }}>{big ? `The 3D view is for networks up to ${ISO_MAX_BUSES} substations.` : v === "iso" ? "Drag to move · double-click or + to zoom" + (props.onPick ? " · click a substation to choose it" : "") : ""}</span>
+      </div>
+      {v === "iso" ? <IsoMap {...props} /> : <Diagram {...props} />}
+      <div className="legend">
+        <span><i style={{ background: "var(--power)" }} />Voltage healthy</span>
+        <span><i style={{ background: "var(--data)" }} />Too low</span>
+        <span><i style={{ background: "var(--heat)" }} />Too high</span>
+        <span><i style={{ background: "var(--red)" }} />Problem spot</span>
+        <span><i style={{ background: "#9b87f5", borderRadius: 2 }} />New connection</span>
+        {v === "iso"
+          ? <span>Platforms are substations (bigger = higher voltage); pylons carry lines; boxes with fins are transformers</span>
+          : <span>◆ has a generator · dashed = transformer</span>}
+      </div>
+    </div>
+  );
+}
 
 /** A simple auto-arranged picture of the network. Buses are circles (diamonds have
  *  generators); transformers are dashed; the new connection is a square. */
-export function NetworkMap({ c, volts, highlight = [], problems = [], newBus, onPick, tall, limits = { vmin: 0.95, vmax: 1.05 } }: Props) {
+function Diagram({ c, volts, highlight = [], problems = [], newBus, onPick, tall, limits = { vmin: 0.95, vmax: 1.05 } }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let net: any;
@@ -58,17 +95,5 @@ export function NetworkMap({ c, volts, highlight = [], problems = [], newBus, on
     });
     return () => { alive = false; net?.destroy(); };
   }, [c, volts, highlight.join(","), problems.join(","), newBus]);
-  return (
-    <div>
-      <div className={`net ${tall ? "tall" : ""}`} ref={ref} />
-      <div className="legend">
-        <span><i style={{ background: "var(--power)" }} />Voltage healthy</span>
-        <span><i style={{ background: "var(--data)" }} />Too low</span>
-        <span><i style={{ background: "var(--heat)" }} />Too high</span>
-        <span><i style={{ background: "var(--red)" }} />Problem spot</span>
-        <span><i style={{ background: "#9b87f5", borderRadius: 2 }} />New connection</span>
-        <span>◆ has a generator · dashed = transformer</span>
-      </div>
-    </div>
-  );
+  return <div className={`net ${tall ? "tall" : ""}`} ref={ref} />;
 }

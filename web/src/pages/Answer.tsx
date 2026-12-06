@@ -129,6 +129,14 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
     peak?.buses?.forEach((b: any) => { m[String(b.idx)] = b.v; });
     return m;
   }, [peak]);
+  // the case in a result carries no load list: rebuild it from the load flow so the map can draw loads
+  const cMap = useMemo(() => {
+    if (c.loads?.length || !peak?.buses) return c;
+    const loads = peak.buses.filter((b: any) => (b.pl || 0) > 0.05).map((b: any) => ({
+      idx: conn.kind === "load" && String(b.idx) === String(c.conn_bus) ? "PQ_conn" : `PQ_${b.idx}`, bus: b.idx, p_mw: b.pl, q_mvar: b.ql,
+    }));
+    return { ...c, loads };
+  }, [c, peak]);
   const problems = useMemo(() => {
     const s = new Set<string>();
     for (const key of ["lf_peak", "lf_light"]) {
@@ -198,9 +206,9 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
       <section className="section">
         <div className="wrap">
           <p className="eyebrow">/ Where it is</p>
-          <p className="body" style={{ maxWidth: "70ch" }}>The new connection is the purple square. Colours show each bus's voltage at normal load; red marks the spots where a limit is broken.</p>
+          <p className="body" style={{ maxWidth: "70ch" }}>The new connection is shown in purple. Colours show each bus's voltage at normal load; red marks the spots where a limit is broken.</p>
           <div style={{ marginTop: 14 }}>
-            <NetworkMap c={c} volts={volts} highlight={[conn.poi_bus]} newBus={c.conn_bus} problems={problems} limits={lim} />
+            <NetworkMap c={cMap} volts={volts} highlight={[conn.poi_bus]} newBus={c.conn_bus} newKind={conn.type} problems={problems} limits={lim} />
           </div>
         </div>
       </section>
