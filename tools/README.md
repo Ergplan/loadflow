@@ -19,3 +19,17 @@ python psse_export.py C:\studies\in C:\studies\out
 
 This script has not been run here, because PSS/E is licensed software and is not on the build machine.
 Try it on one case first and check the log.
+
+## review_openai.py — independent code review
+
+Sends recent changes (or whole files) to an OpenAI model for a second opinion from a different model family, and writes the findings to `docs/reviews/`. Run it on your own computer so the key stays there:
+
+```
+export OPENAI_API_KEY=...                  # or a line OPENAI_API_KEY=... in ~/.gridfold/engine.env
+python3 tools/review_openai.py             # the last 5 commits
+python3 tools/review_openai.py --since 2488927
+python3 tools/review_openai.py --files engine/gridfold_engine/faults.py
+python3 tools/review_openai.py --dry-run   # what would be sent, no API call
+```
+
+`--model` picks the model (default `$OPENAI_REVIEW_MODEL`, else `gpt-5`). Standard library only. Don't paste the key into chat or commit it.
