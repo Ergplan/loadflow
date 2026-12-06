@@ -13,7 +13,7 @@ git clone https://github.com/Ergplan/loadflow ~/apps/loadflow && bash ~/apps/loa
 The script:
 
 1. creates a Python virtual environment and installs ANDES;
-2. creates `~/.gridfold/engine.env` with the shared `ENGINE_TOKEN` (or imports `~/apps/.gridfold-engine.env` if jouleWise placed one there);
+2. creates `~/.gridfold/engine.env` with a new random `ENGINE_TOKEN` and prints it once. Paste it into the Vercel project's environment variables as `ENGINE_TOKEN`, never into chat;
 3. installs `cloudflared` with Homebrew if it is missing;
 4. starts two background services that run at login and restart themselves:
    - `tech.joulewise.gridfold.engine`: the API;

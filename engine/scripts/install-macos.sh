@@ -39,7 +39,7 @@ PUBLIC_SITE=https://gridfoldai.joulewise.tech
 EOT
   chmod 600 "$ENVF"
   echo "Created $ENVF"
-  echo "IMPORTANT: this new token must also be set as ENGINE_TOKEN in the Vercel project. Show it with: cat $ENVF"
+  NEWTOKEN=1
 fi
 
 # 4. cloudflared for the secure tunnel
@@ -79,5 +79,17 @@ curl -s "http://127.0.0.1:8070/health" || { echo "Engine did not start. See ~/Li
 echo
 echo "Tunnel log: ~/Library/Logs/gridfold/tunnel.log (it registers the engine with the website)."
 echo "Tip: stop the Mac mini sleeping so the engine stays reachable: System Settings > Energy > Prevent automatic sleeping."
+if [ "${NEWTOKEN:-0}" = "1" ]; then
+  echo
+  echo "================ ONE MORE STEP ================"
+  echo "Copy this engine token into Vercel, so the website may talk to this engine:"
+  echo
+  echo "   $(grep ^ENGINE_TOKEN= "$ENVF" | cut -d= -f2)"
+  echo
+  echo "Vercel > project gridfoldai-loadflow > Settings > Environment Variables >"
+  echo "  Key: ENGINE_TOKEN   Value: (the token above)   Environments: all   > Save"
+  echo "Then tell Claude 'token added' (do not paste the token in chat); Claude redeploys the site."
+  echo "==============================================="
+fi
 echo "Done."
 )
