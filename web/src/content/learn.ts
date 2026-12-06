@@ -87,7 +87,7 @@ export const LEARN: LearnPage[] = [
     slug: "limits", title: "What Grid Studio can and cannot tell you", minutes: 2, html: `
 <p>Grid Studio is a <b>pre-study</b> tool. It tells you early, and cheaply, whether a connection is likely to work and what to fix.</p>
 <h3>It can</h3>
-<ul><li>read PSS/E network files (.raw versions 32–34, with .dyr for stability),</li><li>run load flow, N-1 and stability checks,</li><li>suggest what to change.</li></ul>
+<ul><li>read PSS/E network files (.raw versions 32–35 and .rawx, with .dyr for stability; a .sav must first be saved as RAW in PSS/E),</li><li>run load flow, N-1 and stability checks,</li><li>suggest what to change.</li></ul>
 <h3>It cannot</h3>
 <ul><li>replace the formal connectivity study for CTU, Grid-India or a state utility, which is still done in PSS/E,</li>
 <li>study very fast effects (electromagnetic transients), harmonics or protection settings,</li>

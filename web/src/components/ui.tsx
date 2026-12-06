@@ -54,8 +54,8 @@ export function Table<R extends Record<string, any>>({ cols, rows, name }: { col
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10 }}>
-        <span className="note" style={{ margin: 0 }}>{rows.length} rows · click a heading to sort</span>
-        <button className="btn" onClick={csv} style={{ padding: "7px 12px" }}>Export CSV</button>
+        <span className="note" style={{ margin: 0 }}>{rows.length} rows<span className="no-print"> · click a heading to sort</span></span>
+        <button className="btn no-print" onClick={csv} style={{ padding: "7px 12px" }}>Export CSV</button>
       </div>
       <div className="tablewrap">
         <table>

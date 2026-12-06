@@ -80,7 +80,7 @@ export function Expert({ engine }: { engine: EngineState }) {
               </label>
             </div>
             <form onSubmit={onUpload} className="row">
-              <label className="fld">Upload .raw<input type="file" name="main" accept=".raw,.m,.xlsx,.json" /></label>
+              <label className="fld">Upload .raw or .rawx<input type="file" name="main" accept=".raw,.rawx,.m,.xlsx,.json" /></label>
               <label className="fld">+ .dyr (optional)<input type="file" name="add" accept=".dyr" /></label>
               <button className="btn" style={{ alignSelf: "end" }}>Upload</button>
             </form>

@@ -217,3 +217,26 @@ tr:hover td{background:var(--panel)}
 .busy{position:fixed;inset:0;background:rgba(10,12,14,.55);display:grid;place-items:center;z-index:90}
 .busy div{background:var(--panel);border:1px solid var(--line-2);padding:22px 26px;font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
 .err{color:var(--red);margin-top:12px}
+
+/* ---------- report (print) ---------- */
+.print-only{display:none}
+@media print{
+  @page{size:A4;margin:14mm 12mm}
+  html,body{background:#fff!important}
+  .print-only{display:block}
+  .hdr,.btn-row,.banner,.linkbtn,.theme,.no-print,.tablewrap + .btn-row{display:none!important}
+  .section{padding:10px 0!important;border:0!important}
+  .wrap{max-width:none!important;padding:0!important}
+  .ftr{margin-top:12px}
+  .tablewrap{max-height:none!important;overflow:visible!important}
+  table{font-size:10.5px}
+  .check,.verdict,.assume,tr,.figs{break-inside:avoid}
+  h2,h3{break-after:avoid}
+  details.more>summary{list-style:none;font-weight:700;margin-top:12px}
+  .report-head{border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:14px}
+  .report-head .rh-top{display:flex;gap:10px;align-items:baseline;font-size:12px}
+  .report-head .rh-top b{font-size:16px}
+  .report-head h1{font-size:22px;margin:6px 0 10px}
+  .rh-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 18px;font-size:11.5px}
+  .rh-grid span{display:block;font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#555}
+}

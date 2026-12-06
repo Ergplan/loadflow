@@ -3,6 +3,7 @@ import { DEMOS, waitJob, type Case, type Job } from "../api";
 import { go, type EngineState, type Route } from "../App";
 import { NetworkMap } from "../components/NetworkMap";
 import { Plot, T, Table, fmt, pctOf } from "../components/ui";
+import { ReportHead, ReportMethods } from "../components/report";
 
 type Req = { net: any; conn: any; km: number; lineKey: string; lineTitle: string; opts: any; isLoad: boolean };
 const ST: Record<string, string> = { ok: "Passed", warn: "Needs attention", fail: "Failed", unknown: "Couldn't tell", skip: "Skipped" };
@@ -52,14 +53,14 @@ export function Answer({ route, example }: { route: Route; engine: EngineState; 
       </Wrap>
     );
   }
-  if (job.result?.kind === "ranking") return <Ranking r={job.result} req={req} example={example} />;
-  return <Result r={job.result} req={req} example={example} />;
+  if (job.result?.kind === "ranking") return <Ranking r={job.result} req={req} example={example} refId={id} />;
+  return <Result r={job.result} req={req} example={example} refId={id} />;
 }
 
 const VERD: Record<string, string> = { green: "Takes it", amber: "Partly", red: "No" };
 const LIMIT: Record<string, string> = { voltage: "voltage", overload: "overload", "no steady state": "doesn't solve" };
 
-function Ranking({ r, req, example }: { r: any; req: Req | null; example?: boolean }) {
+function Ranking({ r, req, example, refId }: { r: any; req: Req | null; example?: boolean; refId?: string }) {
   const [c, setC] = useState<Case | null>(null);
   useEffect(() => {
     if (!req?.net) return;
@@ -75,6 +76,9 @@ function Ranking({ r, req, example }: { r: any; req: Req | null; example?: boole
   return (
     <section className="section">
       <div className="wrap">
+        <ReportHead kind="Where to connect: substation comparison" refId={refId} items={[
+          ["Network", r.case_label], ["Connection", `${conn.name}: ${fmt(conn.p_mw, 0)} MW ${conn.kind === "load" ? "load" : "plant"}`],
+          ["Line", req ? `${req.km} km, ${req.lineTitle}` : "Typical line for each voltage"]]} />
         <p className="eyebrow">/ Where to connect <i>· {r.case_label}{example ? " · saved example" : ""}</i></p>
         <div className={`verdict v-${r.verdict}`}>
           <span className={`badge v-${r.verdict}`}>{r.verdict_text}</span>
@@ -101,8 +105,12 @@ function Ranking({ r, req, example }: { r: any; req: Req | null; example?: boole
         </div>
         <p className="note">{r.note}</p>
         {c && <div style={{ marginTop: 22 }}><NetworkMap c={c} highlight={greens} /></div>}
-        <div className="btn-row"><a className="btn" href="#/">← Back to the questions</a></div>
+        <div className="btn-row">
+          <a className="btn" href="#/">← Back to the questions</a>
+          <button className="btn" onClick={() => window.print()}>Print or save as PDF</button>
+        </div>
       </div>
+      <ReportMethods ranking />
     </section>
   );
 }
@@ -111,7 +119,7 @@ function Wrap({ children }: { children: React.ReactNode }) {
   return <section className="section"><div className="wrap">{children}</div></section>;
 }
 
-function Result({ r, req, example }: { r: any; req: Req | null; example?: boolean }) {
+function Result({ r, req, example, refId }: { r: any; req: Req | null; example?: boolean; refId?: string }) {
   const c: Case = r.case;
   const conn = r.connection;
   const lim = r.limits;
@@ -143,6 +151,9 @@ function Result({ r, req, example }: { r: any; req: Req | null; example?: boolea
     <>
       <section className="section">
         <div className="wrap">
+          <ReportHead kind="Connection check" refId={refId} items={[
+            ["Network", r.case_label], ["Connection point", r.poi_name],
+            ["Connection", `${conn.name}: ${fmt(conn.p_mw, 1)} MW ${conn.kind === "load" ? "load" : "plant"}`]]} />
           <p className="eyebrow">/ The answer <i>· {r.case_label}{example ? " · saved example" : ""}</i></p>
           <div className={`verdict v-${r.verdict}`}>
             <span className={`badge v-${r.verdict}`}>{r.verdict_text}</span>
@@ -221,6 +232,7 @@ function Result({ r, req, example }: { r: any; req: Req | null; example?: boolea
           </div>
         </div>
       </section>
+      <ReportMethods />
     </>
   );
 }

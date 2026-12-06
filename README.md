@@ -28,6 +28,6 @@ The site still works: example answers and the practice grid come from saved resu
 
 ## Honest limits
 
-This is a pre-study tool. Formal connectivity studies for CTU, Grid-India or a state utility are still done in PSS/E. The engine reads PSS/E RAW v32–34 (plus DYR). GENSAL and GGOV1 are approximated (converted to GENROU and TGOV1), and PSS2A is skipped. The RMS stability results are for screening.
+This is a pre-study tool. Formal connectivity studies for CTU, Grid-India or a state utility are still done in PSS/E. The engine reads PSS/E RAW v32–34 directly, and v35 .raw/.rawx by converting them to v33 on upload (switching devices become low-impedance branches; HVDC, FACTS, GNE and induction machines are left out and listed in the import notes). It cannot read .sav: save the case as RAW in PSS/E first (see `tools/psse_export.py`). It also reads DYR. GENSAL and GGOV1 are approximated (converted to GENROU and TGOV1), and PSS2A is skipped. The RMS stability results are for screening.
 
 Grid strength is the IEC 60909 maximum short-circuit level (c = 1.1, no correction factors), with machines at their subtransient reactance; where a network has no machine data a 0.25 pu default is used and flagged. The "where to connect" ranking runs normal-running load flows and the SCR rule at each substation, not N-1 or stability: run the full check on the substation you choose.

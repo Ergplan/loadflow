@@ -170,3 +170,25 @@ def test_nz_cases_match_stored_solution(request, fname):
     on = np.array(ss.Bus.u.v) > 0
     d = np.abs(np.array(ss.Bus.v.v) - v0)[on]
     assert d.mean() < 0.002 and d.max() < 0.012
+
+
+# ---------------------------------------------------------------- PSS/E version 35
+@pytest.mark.parametrize("fname", ["IEEE_14_bus_completed_rev35.raw", "IEEE_14_bus_completed_rev35.rawx"])
+def test_v35_converts_and_matches_stored_solution(tmp_path, fname):
+    from gridfold_engine import psse_convert as C
+    out = tmp_path / "case.raw"
+    notes = C.convert_file(os.path.join(HERE, "data", fname), str(out))
+    assert "converted to version 33" in notes[0]
+    assert any("HVDC" in n for n in notes)            # the test case has HVDC records, which are reported
+    spec = deepcopy(E.DEFAULT_SPEC)
+    spec["source"] = {"kind": "upload", "main": str(out), "name": fname}
+    ss = E.build_system(spec)
+    v0 = np.array(ss.Bus.v0.v)
+    assert E.solve_pf(ss, True, spec=spec)
+    assert np.abs(np.array(ss.Bus.v.v) - v0).max() < 1e-3
+
+
+def test_raw_tokens_respect_quotes():
+    from gridfold_engine import psse_convert as C
+    assert C._tokens("1,'A, B', 2.0 / comment") == ["1", "'A, B'", "2.0"]
+    assert C.raw_version(" 0,   100.0, 35, 0, 0, 50.0  / x") == 35

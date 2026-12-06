@@ -60,4 +60,4 @@ A `spec` is `{"source": {"kind": "stock", "key": "practice"}}` or `{"source": {"
 cd ~/apps/loadflow/engine && .venv/bin/pip install pytest && .venv/bin/python -m pytest -q
 ```
 
-About a minute. The New Zealand golden cases run only when you point at the cleaned EA RAW files: `--nz=/path/to/folder`.
+About a minute. The New Zealand golden cases run only when you point at the cleaned EA RAW files: `--nz=/path/to/folder`. The version 35 converter is tested on two PowSyBl sample cases in `tests/data` (MPL-2.0).

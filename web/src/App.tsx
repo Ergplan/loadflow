@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePrintMode } from "./components/report";
 import { health } from "./api";
 import { Home } from "./pages/Home";
 import { Check } from "./pages/Check";
@@ -24,6 +25,7 @@ export type EngineState = "checking" | "online" | "offline";
 
 export default function App() {
   const [route, setRoute] = useState<Route>(parse());
+  usePrintMode();
   const [engine, setEngine] = useState<EngineState>("checking");
   const [theme, setTheme] = useState<string>(() => localStorage.getItem("gf-theme") || "dark");
 

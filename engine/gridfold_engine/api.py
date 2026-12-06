@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures as cf
 import hashlib
+import shutil
 import json
 import multiprocessing as mp
 import os
@@ -26,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import core as E
+from . import psse_convert as C
 from . import packs as P
 from . import worker as W
 
@@ -118,8 +120,11 @@ async def strength(req: SpecReq):
 @app.post("/cases", dependencies=[Depends(auth)])
 async def upload(main: UploadFile = File(...), add: UploadFile | None = File(None)):
     ext = os.path.splitext(main.filename or "")[1].lower()
-    if ext not in (".raw", ".xlsx", ".json", ".m"):
-        raise HTTPException(400, "The network file must be a PSS/E .raw file (or MATPOWER .m / ANDES .xlsx).")
+    if ext == ".sav":
+        raise HTTPException(400, "A .sav file is PSS/E's own binary format, which only PSS/E can open. In PSS/E, save "
+                                 "the case as a RAW file (File > Save, version 33, 34 or 35) and upload that.")
+    if ext not in (".raw", ".rawx", ".xlsx", ".json", ".m"):
+        raise HTTPException(400, "The network file must be a PSS/E .raw or .rawx file (or MATPOWER .m / ANDES .xlsx).")
     mbytes = await main.read()
     abytes = await add.read() if add is not None and add.filename else b""
     if add is not None and add.filename and not add.filename.lower().endswith(".dyr"):
@@ -134,7 +139,18 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
         if abytes:
             with open(os.path.join(folder, "case.dyr"), "wb") as f:
                 f.write(abytes)
-        notes = E.sanitize_raw(os.path.join(folder, "case" + ext)) if ext == ".raw" else []
+        notes = []
+        if ext in (".raw", ".rawx"):
+            src = os.path.join(folder, "case" + ext)
+            if ext == ".rawx" or C.raw_version(mbytes[:400].decode("latin-1", "replace")) == 35:
+                os.replace(src, os.path.join(folder, "original" + ext))
+                try:
+                    notes += C.convert_file(os.path.join(folder, "original" + ext), os.path.join(folder, "case.raw"))
+                except Exception as e:  # noqa: BLE001
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise HTTPException(400, f"Could not read this PSS/E version 35 file: {e}") from e
+                ext = ".raw"
+            notes += E.sanitize_raw(os.path.join(folder, "case.raw"))
         name = main.filename + (f" + {add.filename}" if abytes else "")
         json.dump(dict(main="case" + ext, add="case.dyr" if abytes else None, name=name,
                        import_notes=notes, uploaded=time.time()), open(meta_path, "w"))
