@@ -4,7 +4,7 @@ import type { EngineState } from "../App";
 import { SingleLine, busLabel, isStar, type Tables } from "../components/SingleLine";
 import { fmt, pctOf } from "../components/ui";
 import { DynPlots } from "./Answer";
-import { AgentPanel, HELP, StudyView, parseCommand, type AgentRun } from "./StudioParts";
+import { AgentPanel, FaultsView, HELP, StudyView, parseCommand, type AgentRun, type Seq } from "./StudioParts";
 
 /*
  * Studio: the workspace engineers use day to day, laid out like a PSS/E
@@ -14,7 +14,7 @@ import { AgentPanel, HELP, StudyView, parseCommand, type AgentRun } from "./Stud
  */
 
 type View = "diagram" | "sheet" | "report" | "n1" | "sc" | "dyn" | "study";
-const STUDY_NAME: Record<string, string> = { dcpf: "DC load flow", dcc: "DC contingency", ptdf: "Distribution factors", tlti: "Transfer limit", pv: "PV curve", qv: "QV curve", check: "Data check", compare: "Case comparison" };
+const STUDY_NAME: Record<string, string> = { dcpf: "DC load flow", dcc: "DC contingency", ptdf: "Distribution factors", tlti: "Transfer limit", pv: "PV curve", qv: "QV curve", check: "Data check", compare: "Case comparison", faults: "Fault study" };
 type Sheet = "bus" | "load" | "machine" | "branch" | "trafo" | "shunt" | "area";
 type Edit = { model: string; param: string; idx: string | number; value: number; shown: number };
 
@@ -36,7 +36,7 @@ export function Studio({ engine }: { engine: EngineState }) {
   const [ann, setAnn] = useState<"pq" | "mva" | "none">("pq");
   const [vmode, setVmode] = useState<"pu" | "kv">("pu");
   const [edits, setEdits] = useState<Record<string, Edit>>({});
-  const [opts, setOpts] = useState({ flat_start: false, var_limits: true, tol: 1e-6, max_iter: 25, load_pct: 100, rating: 0 });
+  const [opts, setOpts] = useState({ flat_start: false, var_limits: true, tol: 1e-6, max_iter: 25, load_pct: 100, rating: 0, adjust_taps: false, adjust_shunts: false });
   const [showOpts, setShowOpts] = useState(false);
   const [showOpen, setShowOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -55,6 +55,7 @@ export function Studio({ engine }: { engine: EngineState }) {
   const [ai, setAi] = useState<{ on: boolean; model?: string }>({ on: false });
   const [menu, setMenu] = useState<string | null>(null);
   const [tlti, setTlti] = useState({ by: "zones", from: "", to: "" });
+  const [seq, setSeq] = useState<Seq>({ trafo: {}, branch: {} });
   const cmdRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     health().then((h) => setAi({ on: !!h.ai, model: h.ai_model })).catch(() => {});
@@ -71,16 +72,17 @@ export function Studio({ engine }: { engine: EngineState }) {
 
   const spec = useMemo(() => ({
     source, load_scale: opts.load_pct / 100, limits: { default_rating_mva: opts.rating },
-    solver: { flat_start: opts.flat_start, var_limits: opts.var_limits, tol: opts.tol, max_iter: opts.max_iter },
+    solver: { flat_start: opts.flat_start, var_limits: opts.var_limits, tol: opts.tol, max_iter: opts.max_iter, adjust_taps: opts.adjust_taps, adjust_shunts: opts.adjust_shunts },
     edits: Object.values(edits).map(({ model, param, idx, value }) => ({ model, param, idx, value })),
-  }), [source, opts, edits]);
+    seq,
+  }), [source, opts, edits, seq]);
 
   useEffect(() => {
     fetch("/api/engine/stock").then((r) => (r.ok ? r.json() : [])).then(setStock).catch(() => setStock([]));
   }, [engine]);
 
   useEffect(() => {
-    setT(null); setLf(null); setN1(null); setSc(null); setDyn(null); setEdits({}); setSel(null); setSolvedWith("{}"); setStudies({}); setPinned(null);
+    setT(null); setLf(null); setN1(null); setSc(null); setDyn(null); setEdits({}); setSel(null); setSolvedWith("{}"); setStudies({}); setPinned(null); setSeq({ trafo: {}, branch: {} });
     say(`Opening ${source.kind === "stock" ? source.key : source.name || "uploaded case"}…`);
     networkTables({ source }).then((tt) => {
       setT(tt);
@@ -146,6 +148,18 @@ export function Studio({ engine }: { engine: EngineState }) {
     setStudies((s) => ({ ...s, [kind]: r })); setStudyKind(kind); setView("study");
     say(...(r.log || [`${STUDY_NAME[kind]} done.`]));
     return r;
+  }
+  async function saveRaw(withSolution = true) {
+    say(withSolution ? "Saving the case as RAW, with the solution…" : "Saving the case data as RAW…");
+    const r = await job("raw", { with_solution: withSolution }, "Save RAW");
+    if (!r) return;
+    // the engine reads RAW as latin-1: write the same bytes back, not UTF-8
+    const bytes = new Uint8Array(r.text.length);
+    for (let i = 0; i < r.text.length; i++) bytes[i] = r.text.charCodeAt(i) & 255;
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    const a = document.createElement("a"); a.href = url; a.download = r.filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    say(...r.log, `Downloaded ${r.filename}.`);
   }
   function compare() {
     if (!pinned || !lf) { say(pinned ? "Solve the load flow to compare it with the pinned one." : "Pin a solution first (type 'pin' after solving)."); return; }
@@ -217,13 +231,16 @@ export function Studio({ engine }: { engine: EngineState }) {
       case "ptdf": await study("ptdf"); break;
       case "tlti": { const by = c.by; setTlti({ by, from: c.from, to: c.to }); const conv = (x: string) => by === "buses" ? x.split(",") : x.split(",").map((y) => (isNaN(+y) ? y : +y)); await study("tlti", { source: { [by]: conv(c.from) }, sink: { [by]: conv(c.to) } }); break; }
       case "sc": await runSc(); break;
+      case "faults": { const id = c.bus ? resolveBus(c.bus) : null; if (c.bus && !id) break; await study("faults", id ? { detail_bus: id } : {}); break; }
       case "pv": await study("pv"); break;
       case "qv": { const id = c.bus ? resolveBus(c.bus) : sel; if (id) await study("qv", { bus: id }); else say("Select a bus or type 'qv <bus>'."); break; }
       case "check": await study("check"); break;
       case "find": setSearch(c.q); findBus(c.q); break;
+      case "adjust": setOpts((o) => ({ ...o, [c.what === "taps" ? "adjust_taps" : "adjust_shunts"]: c.on })); say(`${c.what === "taps" ? "Tap" : "Switched-shunt"} adjustment ${c.on ? "on" : "off"} (applies to the next solve).`); break;
       case "rating": setOpts((o) => ({ ...o, rating: c.mva })); say(`Unrated branches now count as ${c.mva} MVA (applies to the next study).`); break;
       case "scale": setOpts((o) => ({ ...o, load_pct: c.pct })); say(`Loads set to ${c.pct}% (solve to apply).`); break;
       case "open": { const q = c.q.toLowerCase(); const hit = stock.find((x) => x.key.toLowerCase().includes(q) || x.label.toLowerCase().includes(q)); if (hit) setSource({ kind: "stock", key: hit.key }); else say(`No built-in case matches "${c.q}".`); break; }
+      case "save": await saveRaw(c.solved); break;
       case "pin": if (lf) { setPinned(lf); say("Pinned this solution. Change data or options, solve, then type 'compare'."); } else say("Solve first, then pin."); break;
       case "compare": compare(); break;
       case "dyn": setView("dyn"); break;
@@ -276,6 +293,7 @@ export function Studio({ engine }: { engine: EngineState }) {
           {source.kind === "case" && <option value="upload">{source.name || "Uploaded case"}</option>}
         </select>
         <button onClick={() => setShowOpen(!showOpen)}>Open…</button>
+        <button onClick={() => saveRaw(true)} disabled={!t || !!busy} title="Download the case as PSS/E RAW with your changes and the solution">Save RAW</button>
         <span className="st-sep" />
         <button className="go" onClick={solve} disabled={!t || !!busy} title="AC Newton-Raphson (FNSL)">▶ Solve</button>
         <Menu id="pf" label="Power flow" open={menu} setOpen={setMenu} items={[
@@ -286,7 +304,9 @@ export function Studio({ engine }: { engine: EngineState }) {
           ["AC N-1, whole network", "ACCC", () => runN1()], ["AC N-1 around selected bus", "", () => sel && runN1({ near_bus: sel, hops: 3 })],
           ["DC contingency screening", "DFAX", () => study("dcc")], ["Distribution factors", "PTDF", () => study("ptdf")],
           ["Transfer limit…", "TLTI", () => { setShowOpts(false); setView("study"); setStudyKind("tlti"); }]]} disabled={!t || !!busy} />
-        <Menu id="ft" label="Fault" open={menu} setOpen={setMenu} items={[["Three-phase fault levels", "ASCC", runSc]]} disabled={!t || !!busy} />
+        <Menu id="ft" label="Fault" open={menu} setOpen={setMenu} items={[
+          ["Three-phase fault levels", "ASCC", runSc], ["All fault types at every bus", "SCMU", () => study("faults")],
+          ["Faults at selected bus, with contributions", "", () => sel && study("faults", { detail_bus: sel })]]} disabled={!t || !!busy} />
         <Menu id="vs" label="Voltage stability" open={menu} setOpen={setMenu} items={[
           ["PV curve (system loadability)", "PV", () => study("pv")], ["QV curve at selected bus", "QV", () => sel && study("qv", { bus: sel })]]} disabled={!t || !!busy} />
         <Menu id="dy" label="Dynamics" open={menu} setOpen={setMenu} items={[["Simulate an event…", "", () => setView("dyn")]]} disabled={!t} />
@@ -322,6 +342,8 @@ export function Studio({ engine }: { engine: EngineState }) {
         <div className="st-panel">
           <label className="chk"><input type="checkbox" checked={opts.flat_start} onChange={(e) => setOpts({ ...opts, flat_start: e.target.checked })} /> Flat start</label>
           <label className="chk"><input type="checkbox" checked={opts.var_limits} onChange={(e) => setOpts({ ...opts, var_limits: e.target.checked })} /> Apply machine reactive (var) limits</label>
+          <label className="chk"><input type="checkbox" checked={opts.adjust_taps} onChange={(e) => setOpts({ ...opts, adjust_taps: e.target.checked })} /> Step transformer taps (voltage control)</label>
+          <label className="chk"><input type="checkbox" checked={opts.adjust_shunts} onChange={(e) => setOpts({ ...opts, adjust_shunts: e.target.checked })} /> Switch shunts (voltage control)</label>
           <label>Tolerance (pu)<select value={opts.tol} onChange={(e) => setOpts({ ...opts, tol: +e.target.value })}>{[1e-4, 1e-5, 1e-6, 1e-8].map((x) => <option key={x} value={x}>{x}</option>)}</select></label>
           <label>Max iterations<input type="number" value={opts.max_iter} min={5} max={100} onChange={(e) => setOpts({ ...opts, max_iter: +e.target.value })} /></label>
           <label>Scale loads (%)<input type="number" value={opts.load_pct} min={30} max={200} onChange={(e) => setOpts({ ...opts, load_pct: +e.target.value })} /></label>
@@ -424,7 +446,12 @@ export function Studio({ engine }: { engine: EngineState }) {
                   </>
                 )}
               </div>
-              <StudyView kind={studyKind} r={studies[studyKind]} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} onBus={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }} />
+              {studyKind === "faults" ? (
+                <FaultsView r={studies.faults} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} seq={seq} setSeq={setSeq}
+                  onDetail={(b) => { setSel(b); study("faults", { detail_bus: b }); }}
+                  onRun={() => study("faults", studies.faults?.detail ? { detail_bus: String(studies.faults.detail.bus) } : {})}
+                  branchName={(idx) => { const br = t.branches.find((x) => String(x.idx) === idx); return br ? `${busLabel(busById[String(br.bus1)])} – ${busLabel(busById[String(br.bus2)])}` : idx; }} />
+              ) : <StudyView kind={studyKind} r={studies[studyKind]} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} onBus={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }} />}
             </>
           )}
         </main>
@@ -631,6 +658,16 @@ function Reports({ t, lf, sel, onSel, solve }: { t: Tables; lf: any; sel: string
       {rep === "bus" && <pre className="rpt">{sel ? busReport(t, lf, sel) : "Select a bus."}</pre>}
       {rep === "limits" && <pre className="rpt">{limitReport(t, lf)}</pre>}
       {rep === "summary" && <pre className="rpt">{(lf.log || []).join("\n")}</pre>}
+      {rep === "summary" && lf.adjustment && (lf.adjustment.tap_changes?.length || lf.adjustment.shunt_changes?.length) ? (
+        <div className="sheet-wrap" style={{ flex: "none" }}>
+          <table>
+            <thead><tr><th>Adjusted</th><th>Element</th><th>Controlled bus</th><th>Before</th><th>After</th><th>V (pu)</th><th>Band</th></tr></thead>
+            <tbody>
+              {lf.adjustment.tap_changes.map((c: any) => <tr key={c.branch}><td>Tap</td><td>{c.from_bus}–{c.to_bus}</td><td>{c.controlled_bus}</td><td className="num">{c.tap_before}</td><td className="num">{c.tap_after}</td><td className="num">{c.v}</td><td>{c.band.join("–")}</td></tr>)}
+              {lf.adjustment.shunt_changes.map((c: any) => <tr key={c.bus}><td>Shunt (Mvar)</td><td>bus {c.bus}</td><td /><td className="num">{c.b_before_mvar}</td><td className="num">{c.b_after_mvar}</td><td className="num">{c.v}</td><td>{c.band.join("–")}</td></tr>)}
+            </tbody>
+          </table>
+        </div>) : null}
     </>
   );
 }

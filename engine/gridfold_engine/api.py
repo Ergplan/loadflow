@@ -204,6 +204,8 @@ STUDY_FUNCS = {
     "pv": ("pv_curve", ("PV curve", [("step", 0.05), ("max_scale", 3.0), ("monitor", None)])),
     "qv": ("qv_curve", ("QV curve", [("bus", None), ("v_hi", 1.10), ("v_lo", 0.70), ("step", 0.02)])),
     "check": ("data_checks", ("Checking the data", [])),
+    "raw": ("export_raw", ("Saving the case as RAW", [("with_solution", True)])),
+    "faults": ("run_faults", ("Fault study", [("buses", None), ("types", None), ("c", 1.1), ("detail_bus", None)])),
 }
 
 

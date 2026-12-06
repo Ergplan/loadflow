@@ -12,7 +12,8 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Read .sav / .snp | Not readable outside PSS/E. `tools/psse_export.py` turns them into RAW/DYR on a PSS/E machine | psspy (on the user's PSS/E) | partial (untested script) |
 | Full Newton-Raphson (FNSL) | `solve` / ▶ Solve, with tolerance, iteration limit, flat start, var limits | ANDES PFlow | done |
 | Remote voltage regulation, Q limits | Outer loop on PV set points, units at one bus pooled | own (`core.solve_pf`) | done |
-| Transformer tap and switched-shunt adjustment | Not adjusted during the solution | — | planned (stage B) |
+| Transformer tap adjustment (voltage control, COD 1) | `taps on` or Solution options: winding-1 ratio stepped by (RMA−RMI)/(NTP−1) until the controlled bus is inside VMI–VMA or the tap is at a limit; changes listed in the solution summary | ANDES + own (`adjust.py`) | done (two-winding; Mvar/MW-flow control and three-winding controls held, and counted in the log) |
+| Switched-shunt adjustment (MODSW 1, 2) | `shunts on`: blocks switched one at a time per controlled bus, hunting stopped | ANDES + own (`adjust.py`) | done |
 | Area interchange control | Not modelled | — | planned |
 | DC load flow | `dcpf`, compared branch by branch with AC | numpy / scipy sparse (`linear.py`) | done |
 | Spreadsheet view and data changes | Studio sheet: buses, loads, machines, branches, shunts; edits keyed by element and solved on demand | own | done |
@@ -20,7 +21,7 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Area and zone totals | Reports → summary | own | done |
 | Case compare | `pin` then `compare`: voltage and flow changes, losses | own (client side) | done |
 | Data checks (CHKD-style) | `check`: small impedances, bad ratings, isolated buses, odd set points | own (`studies.data_checks`) | done |
-| Save the edited case back to RAW | — | — | planned (stage B) |
+| Save the edited case back to RAW | Save RAW / `save`: the original RAW is the template and only changed fields are rewritten (edits, load scaling, and optionally the solution and adjusted taps/shunts); checked by re-reading the file | own (`raw_export.py`) | done (v32/v33; three-winding edits not yet written) |
 | Bus split / join, tap a line | — | — | planned |
 | Cross-check of results | OpenLoadFlow used in tests to confirm the converter | pypowsybl | done (tests only) |
 
@@ -40,7 +41,8 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | PSS/E function | GridFold AI | Library | Status |
 |---|---|---|---|
 | Three-phase fault levels (ASCC / IEC 60909) | `sc`: Sk″, Ik″, X/R per bus; SCR for connection checks | own (IEC 60909 method, `strength`) | done |
-| Unbalanced faults with sequence data | — | pandapower `shortcircuit` (to check against) | planned (stage B) |
+| Unbalanced faults (SLG, LL, LLG) with sequence networks | `faults`, `faults <bus>`: currents, earth current, earth-fault factor, X0/X1; with a bus, branch contributions and retained phase voltages. Zero-sequence data is assumed (and listed) unless set in the Zero-sequence data sheet | numpy / scipy sparse (`faults.py`); checked against pandapower in the tests | done |
+| Read PSS/E sequence data (.seq) | — | — | planned: needs a sample file to test the reader against |
 | Breaker duty | — | — | planned |
 
 ## Voltage stability

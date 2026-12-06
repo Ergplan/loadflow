@@ -365,3 +365,9 @@ tr:hover td{background:var(--panel)}
 .ag-arts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .ag-arts button{background:transparent;border:1px solid var(--line-2);color:var(--accent);padding:5px 9px;font:500 11px "IBM Plex Mono",monospace;cursor:pointer}
 @media (max-width:1200px){.st-body.with-agent{grid-template-columns:200px minmax(0,1fr) 320px}}
+.sheet-wrap td input,.sheet-wrap td select{width:100%;max-width:170px;background:transparent;color:var(--ink);border:1px solid var(--line-2);padding:3px 6px;font:12px "IBM Plex Mono",monospace}
+.sheet h4{font:600 11px "IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:16px 0 6px}
+.sheet-tools button{background:transparent;color:var(--body);border:1px solid var(--line-2);padding:6px 11px;font:500 11.5px "IBM Plex Mono",monospace;cursor:pointer}
+.sheet-tools button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.sheet-tools button.go{background:var(--power);color:#0b0d0c;border-color:var(--power)}
+.sheet-tools button:disabled{opacity:.4;cursor:default}

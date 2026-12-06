@@ -107,6 +107,16 @@ def qv_curve(spec, bus, v_hi=1.10, v_lo=0.70, step=0.02):
     return S.qv_curve(spec, bus, v_hi, v_lo, step)
 
 
+def run_faults(spec, buses=None, types=None, c=1.1, detail_bus=None):
+    from . import faults as F
+    return F.run_faults(spec, buses, types, c, detail_bus)
+
+
+def export_raw(spec, with_solution=True):
+    from . import raw_export as R
+    return R.export_raw(spec, with_solution)
+
+
 def data_checks(spec):
     from . import studies as S
     return S.data_checks(spec)
@@ -114,7 +124,7 @@ def data_checks(spec):
 
 FUNCS = {f.__name__: f for f in (describe, network_tables, run_loadflow, run_contingency, run_dynamics, grid_strength,
                                  max_size, dc_loadflow, distribution, dc_contingency, transfer_limit, pv_curve,
-                                 qv_curve, data_checks)}
+                                 qv_curve, data_checks, run_faults, export_raw)}
 
 
 def call(name: str, *args):

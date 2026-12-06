@@ -43,7 +43,9 @@ TOOLS: list[dict] = [
          input_schema=dict(type="object", properties=dict(query=dict(type="string")), required=["query"])),
     dict(name="solve_loadflow", description="AC Newton-Raphson load flow of the open case (with any data changes). Returns totals, voltage range and limit violations.",
          input_schema=dict(type="object", properties=dict(flat_start=dict(type="boolean"), var_limits=dict(type="boolean"),
-                                                          load_scale=dict(type="number", description="1.0 = loads as in the case")))),
+                                                          load_scale=dict(type="number", description="1.0 = loads as in the case"),
+                                                          adjust_taps=dict(type="boolean", description="step voltage-controlling transformer taps (RAW COD 1)"),
+                                                          adjust_shunts=dict(type="boolean", description="switch voltage-controlling switched shunts")))),
     dict(name="bus_report", description="Voltage, generation, load and the flow on every branch at one bus, from the last load flow.",
          input_schema=dict(type="object", properties=dict(bus=dict(type="string")), required=["bus"])),
     dict(name="set_data", description="Change case data, then solve again. Each change: kind load|machine|branch|shunt, id (device id from the tables), field (load: p_mw,q_mvar,in_service; machine: p_mw,v_set,qmax,qmin,in_service; branch: in_service,r,x,rate_a,tap; shunt: b_mvar,in_service), value.",
@@ -58,6 +60,10 @@ TOOLS: list[dict] = [
          input_schema=dict(type="object", properties={})),
     dict(name="short_circuit", description="Three-phase fault level (IEC 60909, c=1.1) at buses: Sk'' MVA, Ik'' kA, X/R.",
          input_schema=dict(type="object", properties=dict(buses=dict(type="array", items=dict(type="string"))))),
+    dict(name="unbalanced_faults", description="Fault currents for three-phase, single-line-to-ground, line-to-line and double-line-to-ground faults (IEC 60909 sequence networks). Zero-sequence data is assumed unless the case has it; the assumptions come back and must be mentioned. Give detail_bus for branch contributions and retained voltages.",
+         input_schema=dict(type="object", properties=dict(buses=dict(type="array", items=dict(type="string")),
+                                                          types=dict(type="array", items=dict(type="string", enum=["3ph", "slg", "ll", "llg"])),
+                                                          detail_bus=dict(type="string")))),
     dict(name="transfer_limit", description="DC first-contingency transfer capability from a source subsystem to a sink subsystem (each given as areas, zones or buses).",
          input_schema=dict(type="object", properties=dict(source=dict(type="object"), sink=dict(type="object")), required=["source", "sink"])),
     dict(name="pv_curve", description="PV curve: raise all load (generation follows) until the load flow fails; returns the loadability margin and weakest buses.",
@@ -119,9 +125,13 @@ class Session:
         return [dict(bus=b["idx"], name=str(b["name"]).strip(), description=b.get("display"), kv=b["Vn"], area=b["area"], zone=b["zone"])
                 for b in hits[:15]] or f"No bus matches '{query}'."
 
-    def solve_loadflow(self, flat_start=False, var_limits=True, load_scale=None):
+    def solve_loadflow(self, flat_start=False, var_limits=True, load_scale=None, adjust_taps=None, adjust_shunts=None):
         s = deepcopy(self.spec)
         s["solver"] = {**(s.get("solver") or {}), "flat_start": bool(flat_start), "var_limits": bool(var_limits)}
+        if adjust_taps is not None:
+            s["solver"]["adjust_taps"] = bool(adjust_taps)
+        if adjust_shunts is not None:
+            s["solver"]["adjust_shunts"] = bool(adjust_shunts)
         if load_scale:
             s["load_scale"] = float(load_scale)
         r = self.run("run_loadflow", s)
@@ -130,7 +140,8 @@ class Session:
         v = [x for x in r.get("violations", []) if x["severity"] != "info"]
         return dict(converged=r["converged"], iterations=r.get("iterations"), summary=r.get("summary"),
                     violations=[dict(kind=x["kind"], element=x["element"], value=x["value"]) for x in v[:12]],
-                    n_violations=len(v))
+                    n_violations=len(v),
+                    adjustment={k: x for k, x in (r.get("adjustment") or {}).items() if k not in ("tap_changes", "shunt_changes")} or None)
 
     def bus_report(self, bus):
         if not self.lf:
@@ -215,6 +226,18 @@ class Session:
             rows = rows[:10]
         return dict(method=r["method"], assumed_machines=len(r["assumed_machines"]),
                     buses=[dict(bus=self.bus_name(x["bus"]), kv=x["kv"], sk_mva=x["sk_mva"], ik_ka=x["ik_ka"], x_r=x["x_r"]) for x in rows])
+
+    def unbalanced_faults(self, buses=None, types=None, detail_bus=None):
+        r = self.run("run_faults", self.spec, buses or ([detail_bus] if detail_bus else None), types, 1.1, detail_bus)
+        self.artifacts.append(dict(type="faults", data=r))
+        rows = r["buses"][: 10 if not buses else len(r["buses"])]
+        out = dict(summary=r["log"][0], assumptions=r["assumptions"],
+                   buses=[{"bus": self.bus_name(b["bus"]), "kv": b["kv"], **{t: b[t].get("i_ka") for t in r["types"]},
+                           "x0_x1": b["x0_x1"]} for b in rows])
+        if r.get("detail"):
+            d = r["detail"]["by_type"]
+            out["detail"] = {t: dict(phase_ka=v["i_phase_ka"], top_branches=v["branches"][:5]) for t, v in d.items()}
+        return out
 
     def transfer_limit(self, source, sink):
         r = self.run("transfer_limit", self.spec, source, sink, True)

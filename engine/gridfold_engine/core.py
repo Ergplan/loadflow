@@ -237,7 +237,7 @@ def build_system(spec: dict, events: list[dict] | None = None,
     if conn and conn.get("enabled"):
         add_connection(ss, conn)
 
-    tnotes = fix_three_winding_taps(ss, main) if str(main).lower().endswith(".raw") else []
+    tnotes = (fix_three_winding_taps(ss, main) + fix_two_winding_windv2(ss, main)) if str(main).lower().endswith(".raw") else []
     ss._topology_notes = tnotes + fixed_q_units_to_loads(ss) + deenergise_islands(ss)
 
     for i, ev in enumerate(events or []):
@@ -336,6 +336,50 @@ def fix_three_winding_taps(ss, raw_path: str) -> list[str]:
     ss.Line.tap.v = taps
     return notes + [f"Corrected the turns ratio of {fixed} three-winding transformer winding(s) "
             "(RAW winding code CW=2/3 with a winding nominal voltage different from the bus kV)."]
+
+
+def fix_two_winding_windv2(ss, raw_path: str) -> list[str]:
+    """ANDES 2.0 leaves out WINDV2 for two-winding transformers with CW=1 or 3
+    (it uses it only for CW=2). Divide it back in where it is not 1."""
+    try:
+        with open(raw_path, "r", encoding="latin-1") as f:
+            lines = f.read().split("\n")
+        a = next(i for i, l in enumerate(lines) if "BEGIN TRANSFORMER DATA" in l.upper())
+        b = next(i for i, l in enumerate(lines) if "END OF TRANSFORMER DATA" in l.upper())
+    except (OSError, StopIteration):
+        return []
+    by_pair: dict = {}
+    for j in range(ss.Line.n):
+        by_pair.setdefault((str(ss.Line.bus1.v[j]), str(ss.Line.bus2.v[j])), []).append(j)
+    used: dict = {}
+    taps = list(ss.Line.tap.v)
+    fixed, i = 0, a + 1
+    while i < b:
+        f0 = lines[i].split(",")
+        try:
+            I, J, K, cw = int(float(f0[0])), int(float(f0[1])), int(float(f0[2])), int(float(f0[4]))
+        except (ValueError, IndexError):
+            i += 1
+            continue
+        if K != 0:
+            i += 5
+            continue
+        key = (str(I), str(J))
+        n = used.get(key, 0)
+        used[key] = n + 1
+        try:
+            w2 = float(lines[i + 3].split(",")[0])
+        except (ValueError, IndexError):
+            w2 = 1.0
+        i += 4
+        cands = by_pair.get(key, [])
+        if cw in (1, 3) and w2 not in (0.0, 1.0) and n < len(cands):
+            taps[cands[n]] = taps[cands[n]] / w2
+            fixed += 1
+    if not fixed:
+        return []
+    ss.Line.tap.v = taps
+    return [f"Corrected the turns ratio of {fixed} two-winding transformer(s) whose winding-2 ratio (WINDV2) is not 1."]
 
 
 def fixed_q_units_to_loads(ss) -> list[str]:
@@ -669,12 +713,11 @@ def _read_raw_gen_regulation(path: str) -> list[tuple[int, int]]:
 def _setup_regulation(ss, spec):
     """Map each PV unit to the bus whose voltage it regulates (PSS/E IREG)."""
     ss._reg_bus = {}
-    main = spec["source"].get("main") if spec["source"]["kind"] == "upload" else None
-    if spec["source"]["kind"] == "stock":
-        try:
-            main, _, _ = source_paths(spec)
-        except StudyError:
-            main = None
+    # every source kind (built-in, uploaded case, file): the RAW file holds IREG
+    try:
+        main, _, _ = source_paths(spec)
+    except StudyError:
+        main = None
     if not main or not str(main).lower().endswith(".raw"):
         return
     recs = _read_raw_gen_regulation(main)
@@ -949,14 +992,31 @@ def run_loadflow(spec: dict) -> dict:
     if sol.get("max_iter"):
         ss.PFlow.config.max_iter = int(sol["max_iter"])
     var_limits = bool(sol.get("var_limits", spec.get("pv2pq", True)))
-    solve_pf(ss, var_limits, spec=spec)
+    ok = solve_pf(ss, var_limits, spec=spec)
+    adj = None
+    if ok and (sol.get("adjust_taps") or sol.get("adjust_shunts")):
+        adj = _adjust(ss, spec, bool(sol.get("adjust_taps")), bool(sol.get("adjust_shunts")), var_limits)
     res = pf_results(ss, spec)
+    if adj is not None:
+        res["adjustment"] = adj
     res["log"] = _solution_log(ss, spec, res, var_limits, time.time() - t0)
     if not res["converged"]:
         res["message"] = ("Load flow did not converge. Common causes: too much load or "
                           "generation for the network, an islanded bus, or a very long "
                           "connection line. Try reducing the load scale or the new plant size.")
     return res
+
+
+def _adjust(ss, spec, taps, shunts, var_limits):
+    from . import adjust as AJ
+    main, _, _ = source_paths(spec)
+    if not str(main).lower().endswith(".raw"):
+        return dict(note="Tap and shunt control data comes from a RAW file; this case has none.", taps_controlling=0,
+                    shunts_controlling=0, taps_moved=0, shunts_switched=0, iterations=0, converged=True)
+    ctl = AJ.read_controls(ss, main)
+    out = AJ.adjust(ss, spec, ctl, taps, shunts, enforce_q=var_limits)
+    out["not_adjusted"] = ctl["other"]
+    return out
 
 
 def _solution_log(ss, spec, res, var_limits, secs) -> list[str]:
@@ -980,6 +1040,20 @@ def _solution_log(ss, spec, res, var_limits, secs) -> list[str]:
     if res["converged"]:
         log.append(f"Converged after {res['iterations']} Newton iterations in total over {res.get('passes', 1)} "
                    f"voltage-control pass(es) ({secs:.2f} s).")
+        adj = res.get("adjustment")
+        if adj:
+            if adj.get("note"):
+                log.append(adj["note"])
+            else:
+                log.append(f"Adjustment: {adj['taps_moved']} of {adj['taps_controlling']} voltage-controlling tap(s) moved, "
+                           f"{adj['shunts_switched']} of {adj['shunts_controlling']} switched shunt(s) changed, "
+                           f"in {adj['iterations']} pass(es)"
+                           + (f"; {adj['taps_outside_band']} controlled bus(es) still outside their band "
+                              f"({adj['taps_at_limit']} with the tap at its limit)" if adj['taps_outside_band'] else "")
+                           + (f"; {adj['shunts_outside_band']} shunt-controlled bus(es) outside their band" if adj['shunts_outside_band'] else "")
+                           + ("." if adj["converged"] else "; the adjustment stopped before settling."))
+                if adj.get("not_adjusted"):
+                    log.append("Not adjusted (held at case values): " + ", ".join(f"{v} {k}" for k, v in adj["not_adjusted"].items()) + ".")
         held = len(getattr(ss, "_q_limited", {}) or {})
         if held:
             log.append(f"{held} machine(s) held at a reactive limit.")

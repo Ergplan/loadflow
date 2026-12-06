@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { fmt } from "../components/ui";
 import { Plot } from "../components/ui";
 
@@ -9,8 +10,8 @@ export type Cmd =
   | { do: "solve" } | { do: "dcpf" } | { do: "report"; bus: string } | { do: "limits" }
   | { do: "n1"; bus?: string; hops?: number } | { do: "dcc" } | { do: "ptdf" }
   | { do: "tlti"; from: string; to: string; by: "zones" | "areas" | "buses" } | { do: "sc" }
-  | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
-  | { do: "scale"; pct: number } | { do: "rating"; mva: number } | { do: "open"; q: string } | { do: "pin" } | { do: "compare" }
+  | { do: "faults"; bus?: string } | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
+  | { do: "adjust"; what: "taps" | "shunts"; on: boolean } | { do: "scale"; pct: number } | { do: "rating"; mva: number } | { do: "open"; q: string } | { do: "save"; solved: boolean } | { do: "pin" } | { do: "compare" }
   | { do: "dyn" } | { do: "help" } | { do: "sheet"; which: string } | { do: "diagram" };
 
 export function parseCommand(raw: string): Cmd | null {
@@ -26,15 +27,18 @@ export function parseCommand(raw: string): Cmd | null {
   if (/^(ptdf|dist(ribution)?( factors)?)$/i.test(s)) return { do: "ptdf" };
   if ((m = s.match(/^(tlti|tltg|transfer|fcitc)\s+(?:(zone|area|bus)s?\s+)?(\S+)\s+(?:to\s+)?(?:(?:zone|area|bus)s?\s+)?(\S+)$/i)))
     return { do: "tlti", from: m[3], to: m[4], by: m[2]?.toLowerCase() === "area" ? "areas" : m[2]?.toLowerCase() === "bus" ? "buses" : "zones" };
-  if (/^(ascc|iecs|sc|fault|faults|short ?circuit|fault levels?)$/i.test(s)) return { do: "sc" };
+  if (/^(ascc|iecs|sc|fault|short ?circuit|fault levels?)$/i.test(s)) return { do: "sc" };
+  if ((m = s.match(/^(scmu|faults|unbalanced|slg|fault at|faults at)(?:\s+(\S+))?$/i))) return { do: "faults", bus: m[2] };
   if (/^(pv|pv ?curve)$/i.test(s)) return { do: "pv" };
   if ((m = s.match(/^qv(?: ?curve)?(?:\s+(?:at\s+)?(\S+))?$/i))) return { do: "qv", bus: m[1] };
   if (/^(chkd|check|data check|validate)$/i.test(s)) return { do: "check" };
   // short look-ups only: "find Benmore", "go 42060"; a sentence goes to the agent
   if ((m = s.match(/^(find|go|goto|show)\s+(\S+(?:\s+\S+)?)$/i)) && !/^(the|a|an|me|all|which|what|weak|worst|best)\b/i.test(m[2])) return { do: "find", q: m[2] };
   if ((m = s.match(/^(scal|scale)\s+(\d+(?:\.\d+)?)\s*%?$/i))) return { do: "scale", pct: +m[2] };
+  if ((m = s.match(/^(taps?|shunts?|swsh)\s+(on|off)$/i))) return { do: "adjust", what: /^t/i.test(m[1]) ? "taps" : "shunts", on: m[2].toLowerCase() === "on" };
   if ((m = s.match(/^(rating|rate)\s+(\d+(?:\.\d+)?)\s*(mva)?$/i))) return { do: "rating", mva: +m[2] };
   if ((m = s.match(/^(open|case)\s+(.+)$/i))) return { do: "open", q: m[2] };
+  if ((m = s.match(/^(save|save raw|save case|svrw)(\s+(data|unsolved))?$/i))) return { do: "save", solved: !m[2] };
   if (/^pin$/i.test(s)) return { do: "pin" };
   if (/^(compare|diff)$/i.test(s)) return { do: "compare" };
   if (/^(dyn|dynamics|simulate|strt)$/i.test(s)) return { do: "dyn" };
@@ -53,11 +57,14 @@ export const HELP: [string, string][] = [
   ["ptdf", "Distribution factors of the most loaded branches"],
   ["transfer zone 5 to zone 1 · TLTI", "First-contingency transfer limit"],
   ["sc · ASCC", "Three-phase fault levels"],
+  ["faults [bus] · SCMU", "SLG, LL, LLG and 3-phase faults; with a bus, its contributions"],
   ["pv · qv [bus]", "PV curve · QV curve"],
   ["check · CHKD", "Data check"],
   ["find Benmore · go 42060", "Find a bus and show it on the diagram"],
   ["scale 120", "Scale all loads (generation follows)"],
+  ["taps on · shunts on", "Step taps / switch shunts to control voltage in the load flow"],
   ["rating 100", "Rate A for branches the case leaves unrated (MVA)"],
+  ["save · save data", "Download the case as RAW (with the solution / data only)"],
   ["pin · compare", "Keep this solution · compare the next one with it"],
   ["open nz", "Open a built-in case"],
   ["anything else", "Asks the AI agent (it plans and runs the studies)"],
@@ -141,7 +148,7 @@ export type AgentRun = { prompt: string; status: "running" | "done" | "failed"; 
 const TOOL_LABEL: Record<string, string> = {
   find_buses: "Find buses", solve_loadflow: "Solve load flow", bus_report: "Bus report", set_data: "Change data", list_devices: "List devices",
   run_n1: "AC N-1", dc_contingency: "DC contingency", short_circuit: "Short circuit", transfer_limit: "Transfer limit", pv_curve: "PV curve",
-  qv_curve: "QV curve", data_checks: "Data check", connection_check: "Connection check", site_ranking: "Site ranking", dynamics: "Dynamics", show_diagram: "Show on diagram",
+  qv_curve: "QV curve", unbalanced_faults: "Unbalanced faults", data_checks: "Data check", connection_check: "Connection check", site_ranking: "Site ranking", dynamics: "Dynamics", show_diagram: "Show on diagram",
 };
 
 export function AgentPanel({ runs, onClose, onOpen }: { runs: AgentRun[]; onClose: () => void; onOpen: (a: any) => void }) {
@@ -180,5 +187,100 @@ export function AgentPanel({ runs, onClose, onOpen }: { runs: AgentRun[]; onClos
 
 const ARTIFACT_LABEL: Record<string, string> = {
   lf: "load flow", n1: "N-1 results", dcc: "DC contingency", sc: "short circuit", tlti: "transfer limit", pv: "PV curve", qv: "QV curve",
-  check: "data check", dyn: "dynamics", answer: "connection check", ranking: "site ranking",
+  check: "data check", dyn: "dynamics", faults: "fault study", answer: "connection check", ranking: "site ranking",
 };
+
+/* ------------------------------------------------------------------ faults */
+export type Seq = { trafo: Record<string, { conn: string }>; branch: Record<string, { r0: number; x0: number }> };
+const CONN_LABEL: Record<string, string> = {
+  line: "Line", YNyn: "YNyn (passes zero sequence)", YNd: "YNd, grounded at the from side", Dyn: "Dyn, grounded at the to side",
+  "leg-Y": "3-winding: grounded star", "leg-D": "3-winding: delta", tie: "Zero-impedance tie", Yd: "Yd / Dd (open)", Open: "Open",
+};
+const FT = [["3ph", "Three-phase"], ["slg", "Single line to ground"], ["ll", "Line to line"], ["llg", "Double line to ground"]] as const;
+
+export function FaultsView({ r, bus, seq, setSeq, onDetail, onRun, branchName }: {
+  r: any; bus: (id: any) => string; seq: Seq; setSeq: (s: Seq) => void; onDetail: (bus: string) => void; onRun: () => void; branchName: (idx: string) => string;
+}) {
+  const [tab, setTab] = useState<"table" | "detail" | "seq">(r?.detail ? "detail" : "table");
+  const [ft, setFt] = useState<string>("slg");
+  useEffect(() => { if (r?.detail) setTab("detail"); }, [r?.detail?.bus, r]);
+  if (!r) return <div className="st-empty">No result yet.</div>;
+  const d = r.detail;
+  const nOver = Object.keys(seq.trafo).length + Object.keys(seq.branch).length;
+  return (
+    <div className="sheet" style={{ overflow: "auto" }}>
+      <div className="sheet-tools">
+        <button aria-pressed={tab === "table"} onClick={() => setTab("table")}>Fault currents</button>
+        <button aria-pressed={tab === "detail"} onClick={() => setTab("detail")} disabled={!d}>Fault at {d ? bus(d.bus) : "a bus"}</button>
+        <button aria-pressed={tab === "seq"} onClick={() => setTab("seq")}>Zero-sequence data{nOver ? ` (${nOver} set)` : ""}</button>
+        {tab === "seq" && <button className="go" onClick={onRun}>Run again with this data</button>}
+        {tab === "seq" && nOver > 0 && <button onClick={() => setSeq({ trafo: {}, branch: {} })}>Back to assumptions</button>}
+        <span className="note">{r.method}</span>
+      </div>
+      <div className="banner" style={{ margin: "8px 14px" }}>
+        <b>Assumed data.</b> {r.assumptions.join(" ")} Change the transformer connections and line data under Zero-sequence data, then run again.
+      </div>
+      {tab === "table" && (
+        <div className="sheet-wrap">
+          <table>
+            <thead><tr><th>Bus</th><th>kV</th><th>3-ph kA</th><th>Sk″ MVA</th><th>SLG kA</th><th>Earth-fault factor</th><th>LL kA</th><th>LLG kA</th><th>LLG earth kA</th><th>X0/X1</th><th>X/R</th><th /></tr></thead>
+            <tbody>{r.buses.map((b: any) => (
+              <tr key={b.bus}>
+                <td>{bus(b.bus)}</td><td className="num">{b.kv}</td>
+                <td className="num">{b["3ph"]?.i_ka?.toFixed(2)}</td><td className="num">{b["3ph"]?.sk_mva?.toFixed(0)}</td>
+                <td className={`num ${b.slg && b["3ph"] && b.slg.i_ka > b["3ph"].i_ka ? "warn" : ""}`}>{b.slg?.i_ka?.toFixed(2)}</td>
+                <td className="num">{b.slg?.earth_fault_factor?.toFixed(2)}</td>
+                <td className="num">{b.ll?.i_ka?.toFixed(2)}</td><td className="num">{b.llg?.i_ka?.toFixed(2)}</td><td className="num">{b.llg?.ie_ka?.toFixed(2)}</td>
+                <td className="num">{b.x0_x1 ?? "∞"}</td><td className="num">{b.x_r ?? ""}</td>
+                <td><button className="linkbtn" onClick={() => onDetail(String(b.bus))}>detail</button></td>
+              </tr>))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {tab === "detail" && d && (
+        <div style={{ padding: "0 14px 14px" }}>
+          <div className="sheet-tools" style={{ padding: "8px 0" }}>
+            {FT.filter(([k]) => d.by_type[k]).map(([k, l]) => <button key={k} aria-pressed={ft === k} onClick={() => setFt(k)}>{l}</button>)}
+          </div>
+          {d.by_type[ft] && (
+            <>
+              <div className="kpis">
+                {["A", "B", "C"].map((p, i) => <div className="kpi" key={p}><b>{d.by_type[ft].i_phase_ka[i]?.toFixed(2)}</b><span>kA, phase {p}</span></div>)}
+              </div>
+              <h4>Branch contributions (at the end nearer the fault)</h4>
+              <Tbl rows={d.by_type[ft].branches.map((x: any) => ({ ...x, n: branchName(String(x.branch)), at_: bus(x.at), w: x.adjacent ? "feeds the fault" : "further away" }))}
+                cols={[["n", "Branch"], ["w", ""], ["at_", "At"], ["i_ka", "Phase kA (max)", 3], ["i0_ka", "3I0 kA", 3]]} />
+              <h4>Retained phase voltages (pu of nominal)</h4>
+              <Tbl rows={d.by_type[ft].voltages.map((x: any) => ({ ...x, b: bus(x.bus) }))}
+                cols={[["b", "Bus"], ["va", "Va", 3], ["vb", "Vb", 3], ["vc", "Vc", 3]]} />
+            </>
+          )}
+        </div>
+      )}
+      {tab === "seq" && (
+        <div className="sheet-wrap">
+          <table>
+            <thead><tr><th>Branch</th><th>Zero-sequence representation</th><th>R0 (pu)</th><th>X0 (pu)</th><th>Source</th></tr></thead>
+            <tbody>{Object.entries(r.branch_conn as Record<string, any>).sort((a, b) => (a[1].conn === "line" ? 1 : 0) - (b[1].conn === "line" ? 1 : 0)).map(([idx, c]) => {
+              const line = c.conn === "line";
+              const set = line ? seq.branch[idx] : seq.trafo[idx];
+              return (
+                <tr key={idx}>
+                  <td>{branchName(idx)}</td>
+                  <td>{line ? "Line or cable" : (
+                    <select value={seq.trafo[idx]?.conn ?? c.conn} onChange={(e) => setSeq({ ...seq, trafo: { ...seq.trafo, [idx]: { conn: e.target.value } } })}>
+                      {["YNyn", "YNd", "Dyn", "Yd", "leg-Y", "leg-D", "tie"].map((k) => <option key={k} value={k}>{CONN_LABEL[k]}</option>)}
+                    </select>)}
+                  </td>
+                  <td>{line ? <input type="number" step="0.001" value={seq.branch[idx]?.r0 ?? c.r0} onChange={(e) => setSeq({ ...seq, branch: { ...seq.branch, [idx]: { r0: +e.target.value, x0: seq.branch[idx]?.x0 ?? c.x0 } } })} /> : c.r0?.toFixed(4)}</td>
+                  <td>{line ? <input type="number" step="0.001" value={seq.branch[idx]?.x0 ?? c.x0} onChange={(e) => setSeq({ ...seq, branch: { ...seq.branch, [idx]: { x0: +e.target.value, r0: seq.branch[idx]?.r0 ?? c.r0 } } })} /> : c.x0?.toFixed(4)}</td>
+                  <td className={set ? "warn" : ""}>{set ? "set by you" : c.assumed ? "assumed" : "case data"}</td>
+                </tr>);
+            })}</tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
