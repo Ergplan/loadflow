@@ -289,7 +289,7 @@ def site_ranking(spec: dict, conn: dict, opts: dict, run: Callable, progress: Ca
         for f in _cf.as_completed(futs):
             try:
                 b, r = f.result()
-            except Exception as e:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 continue
             sk = st[str(b["idx"])]["sk_mva"]
             scr = sk / target if (target > 0 and is_ibr) else None

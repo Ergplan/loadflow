@@ -7,7 +7,7 @@ sentence is skipped rather than guessed.
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 
 def pct(v: float | None) -> str:

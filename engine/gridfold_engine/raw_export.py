@@ -68,7 +68,7 @@ def _put(toks, k, val, fmt="{:.5f}"):
 def _sections(lines):
     """name -> (first record line, end marker line). The bus section starts after the 3 header lines."""
     out = {}
-    start, name = 3, "BUS"
+    start = 3
     for i in range(3, len(lines)):
         s = lines[i].strip()
         if s.startswith("0") and ("END OF" in s.upper() or s in ("0", "0 /")) or s.upper().startswith("Q"):
@@ -77,8 +77,6 @@ def _sections(lines):
                 nm = up.split("END OF", 1)[1].split("DATA", 1)[0].strip()
                 out[nm] = (start, i)
                 start = i + 1
-                if "BEGIN" in up:
-                    name = up.split("BEGIN", 1)[1].split("DATA", 1)[0].strip()
             if up.startswith("Q"):
                 break
     return out

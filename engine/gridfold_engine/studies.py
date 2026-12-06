@@ -1,9 +1,7 @@
 """PV and QV curves, data checks: the voltage-stability and data-validation tools."""
 from __future__ import annotations
 
-import math
 import re
-from copy import deepcopy
 
 from . import core as E
 

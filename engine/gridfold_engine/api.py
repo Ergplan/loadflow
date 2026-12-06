@@ -16,6 +16,7 @@ import shutil
 import json
 import multiprocessing as mp
 import os
+import re
 import threading
 import time
 import uuid
@@ -36,8 +37,16 @@ VERSION = "0.2.0"
 TOKEN = os.environ.get("ENGINE_TOKEN", "")
 WORKERS = int(os.environ.get("ENGINE_WORKERS", max(2, (os.cpu_count() or 4) - 2)))
 JOB_TTL = 3 * 3600
+MAX_UPLOAD_MB = float(os.environ.get("GRIDFOLD_MAX_UPLOAD_MB", 60))
+MAX_RUNNING = int(os.environ.get("GRIDFOLD_MAX_JOBS", WORKERS * 3))
+AI_PER_HOUR = int(os.environ.get("GRIDFOLD_AI_PER_HOUR", 12))       # per visitor
+AI_PER_DAY = int(os.environ.get("GRIDFOLD_AI_PER_DAY", 60))         # whole engine
+AI_PROMPT_CHARS = 2000
+_ai_log: list[tuple[float, str]] = []
 
 app = FastAPI(title="GridFold engine", version=VERSION)
+if not TOKEN:
+    print("[gridfold] WARNING: ENGINE_TOKEN is not set, so anyone who can reach this port can run studies.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _pool: cf.ProcessPoolExecutor | None = None
@@ -72,8 +81,8 @@ def _startup():
     for f in [pool().submit(W.warm) for _ in range(WORKERS)]:
         try:
             f.result(timeout=300)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            print(f"[gridfold] a worker did not warm up: {e}")
 
 
 @app.on_event("shutdown")
@@ -107,7 +116,23 @@ class SpecReq(BaseModel):
     spec: dict
 
 
+CASE_ID = re.compile(r"^[0-9a-f]{16}$")
+
+
+def check_source(spec: dict) -> None:
+    """Requests come from the public website through the proxy: only a built-in case or
+    an uploaded case id may be named, never a path on this computer."""
+    src = spec.get("source") or {}
+    kind = src.get("kind")
+    if kind == "stock" and str(src.get("key")) in E.STOCK_CASES:
+        return
+    if kind == "case" and CASE_ID.match(str(src.get("id", ""))):
+        return
+    raise HTTPException(400, "Unknown network: choose a built-in case or upload a file.")
+
+
 def full_spec(s: dict) -> dict:
+    check_source(s or {})
     out = deepcopy(E.DEFAULT_SPEC)
     for k, v in (s or {}).items():
         if k == "limits":
@@ -151,8 +176,11 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
                                  "the case as a RAW file (File > Save, version 33, 34 or 35) and upload that.")
     if ext not in (".raw", ".rawx", ".xlsx", ".json", ".m"):
         raise HTTPException(400, "The network file must be a PSS/E .raw or .rawx file (or MATPOWER .m / ANDES .xlsx).")
-    mbytes = await main.read()
-    abytes = await add.read() if add is not None and add.filename else b""
+    limit = int(MAX_UPLOAD_MB * 1024 * 1024)
+    mbytes = await main.read(limit + 1)
+    abytes = await add.read(limit + 1) if add is not None and add.filename else b""
+    if len(mbytes) > limit or len(abytes) > limit:
+        raise HTTPException(413, f"Files over {MAX_UPLOAD_MB:g} MB are not accepted.")
     if add is not None and add.filename and not add.filename.lower().endswith(".dyr"):
         raise HTTPException(400, "The dynamic data file must be a PSS/E .dyr file.")
     cid = hashlib.sha256(mbytes + b"|" + abytes).hexdigest()[:16]
@@ -189,6 +217,36 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
     return dict(id=cid, case=case, import_notes=meta.get("import_notes", []))
 
 
+def _clamp(p: dict) -> dict:
+    """Keep study settings inside sensible bounds (the engine is shared)."""
+    p = dict(p or {})
+
+    def num(k, lo, hi):
+        if p.get(k) is not None:
+            try:
+                p[k] = min(max(float(p[k]), lo), hi)
+            except (TypeError, ValueError):
+                p.pop(k)
+    num("step", 0.005, 1.0); num("max_scale", 1.0, 5.0); num("v_hi", 0.8, 1.3); num("v_lo", 0.3, 1.2)
+    num("max_seconds", 10, 600); num("tf", 0.5, 60); num("hops", 1, 6); num("c", 0.9, 1.1)
+    for k in ("buses", "branches", "events"):
+        if isinstance(p.get(k), list):
+            p[k] = p[k][:2000]
+    return p
+
+
+def _ai_allowed(who: str) -> str | None:
+    now = time.time()
+    with LOCK:
+        _ai_log[:] = [(t, w) for t, w in _ai_log if now - t < 86400]
+        if len(_ai_log) >= AI_PER_DAY:
+            return "The AI agent has reached today's limit on this engine. Typed commands still work."
+        if sum(1 for t, w in _ai_log if w == who and now - t < 3600) >= AI_PER_HOUR:
+            return "Too many agent requests from this browser in the last hour. Typed commands still work."
+        _ai_log.append((now, who))
+    return None
+
+
 class JobReq(BaseModel):
     kind: str                 # loadflow | contingency | dynamics | connection_check | site_ranking
     spec: dict
@@ -217,7 +275,7 @@ def _job_thread(jid: str, req: JobReq):
 
     try:
         spec = full_spec(req.spec)
-        p = req.params or {}
+        p = _clamp(req.params)
         if req.kind == "loadflow":
             progress(0, 1, "Solving the load flow")
             res = run_sync("run_loadflow", spec)
@@ -234,7 +292,7 @@ def _job_thread(jid: str, req: JobReq):
             res = run_sync(fn, spec, *[p.get(k, d) for k, d in args[1]])
         elif req.kind == "agent":
             job["steps"] = []
-            res = A.run_agent(str(p.get("prompt", "")), spec, p.get("context") or {}, run_sync, progress, job["steps"])
+            res = A.run_agent(str(p.get("prompt", ""))[:AI_PROMPT_CHARS], spec, p.get("context") or {}, run_sync, progress, job["steps"])
         elif req.kind == "site_ranking":
             res = P.site_ranking(spec, p["connection"], p.get("options", {}), run_sync, progress)
         elif req.kind == "connection_check":
@@ -250,8 +308,17 @@ def _job_thread(jid: str, req: JobReq):
 
 
 @app.post("/jobs", dependencies=[Depends(auth)])
-def create_job(req: JobReq):
+def create_job(req: JobReq, x_client: str = Header(default="")):
     now = time.time()
+    full_spec(req.spec)                       # reject unknown networks before queueing
+    if sum(1 for j in JOBS.values() if j["status"] == "running") >= MAX_RUNNING:
+        raise HTTPException(429, "The engine is busy with other studies. Please try again in a minute.")
+    if req.kind == "agent":
+        if not A.available():
+            raise HTTPException(400, "The AI agent is not set up on this engine.")
+        why = _ai_allowed(x_client or "anonymous")
+        if why:
+            raise HTTPException(429, why)
     with LOCK:
         for k in [k for k, j in JOBS.items() if now - j["created"] > JOB_TTL]:
             JOBS.pop(k, None)

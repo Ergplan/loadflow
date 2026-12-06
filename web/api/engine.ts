@@ -34,6 +34,12 @@ async function handle(request: Request): Promise<Response> {
     );
   }
   const headers: Record<string, string> = { "x-engine-token": process.env.ENGINE_TOKEN || "" };
+  // who is asking, so the engine can cap AI agent use per visitor (set here, not by the browser)
+  const ip = request.headers.get("x-real-ip") || (request.headers.get("x-forwarded-for") || "").split(",")[0].trim();
+  if (ip) {
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + (process.env.ENGINE_TOKEN || "")));
+    headers["x-client"] = Array.from(new Uint8Array(d)).slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
   const ct = request.headers.get("content-type");
   if (ct) headers["content-type"] = ct;
   try {

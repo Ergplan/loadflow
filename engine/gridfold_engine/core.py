@@ -13,7 +13,6 @@ import re
 import time
 import os
 import warnings
-from copy import deepcopy
 from typing import Any
 
 import numpy as np
@@ -112,6 +111,8 @@ def source_paths(spec: dict) -> tuple[str, str | None, str]:
         add = andes.get_case(c["add"]) if c["add"] else None
         return main, add, c["label"]
     if src["kind"] == "case":
+        if not re.fullmatch(r"[0-9a-f]{16}", str(src.get("id", ""))):
+            raise StudyError("Unknown uploaded case.")
         folder = os.path.join(CASE_DIR, str(src["id"]))
         meta = os.path.join(folder, "meta.json")
         if not os.path.exists(meta):
@@ -858,7 +859,6 @@ def _line_flows(ss):
 
 
 def _ratings(ss, limits):
-    mva = ss.config.mva
     r = np.array(ss.Line.rate_a.v, dtype=float)  # MVA (ANDES does not convert it)
     dflt = float(limits.get("default_rating_mva") or 0)
     if dflt > 0:

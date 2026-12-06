@@ -14,7 +14,6 @@ quality. The reference is the first in-service swing (slack) bus.
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import numpy as np
 import scipy.sparse as sp

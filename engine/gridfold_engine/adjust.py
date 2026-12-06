@@ -100,7 +100,7 @@ def read_controls(ss, raw_path: str) -> dict:
         if b1 is None or b2 is None:
             continue
 
-        def to_pu(x, b, nomv):
+        def to_pu(x, b, nomv, cw=cw):
             if cw == 2:
                 return x / vn[b] if vn[b] else x
             if cw == 3:
