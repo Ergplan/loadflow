@@ -60,6 +60,12 @@ TOOLS: list[dict] = [
          input_schema=dict(type="object", properties={})),
     dict(name="short_circuit", description="Three-phase fault level (IEC 60909, c=1.1) at buses: Sk'' MVA, Ik'' kA, X/R.",
          input_schema=dict(type="object", properties=dict(buses=dict(type="array", items=dict(type="string"))))),
+    dict(name="redispatch", description="Security-constrained redispatch (DC, linear programme): move generation the least (or at least cost, with prices per unit idx) so no rated branch is overloaded with all lines in and, if contingencies, after any single branch outage. Reports overloads generation cannot clear and an AC check. Returns edits the user can apply.",
+         input_schema=dict(type="object", properties=dict(contingencies=dict(type="boolean"),
+                                                          costs=dict(type="object", description="unit idx -> price per MWh; key 'default' for the rest"),
+                                                          fixed=dict(type="array", items=dict(type="string"), description="unit idx not to move")))),
+    dict(name="n_1_1", description="N-1-1: every pair of branch outages screened with the DC model; pairs that overload a branch beyond any single outage, with AC checks of the worst.",
+         input_schema=dict(type="object", properties=dict(top=dict(type="integer")))),
     dict(name="unbalanced_faults", description="Fault currents for three-phase, single-line-to-ground, line-to-line and double-line-to-ground faults (IEC 60909 sequence networks). Zero-sequence data is assumed unless the case has it; the assumptions come back and must be mentioned. Give detail_bus for branch contributions and retained voltages.",
          input_schema=dict(type="object", properties=dict(buses=dict(type="array", items=dict(type="string")),
                                                           types=dict(type="array", items=dict(type="string", enum=["3ph", "slg", "ll", "llg"])),
@@ -226,6 +232,16 @@ class Session:
             rows = rows[:10]
         return dict(method=r["method"], assumed_machines=len(r["assumed_machines"]),
                     buses=[dict(bus=self.bus_name(x["bus"]), kv=x["kv"], sk_mva=x["sk_mva"], ik_ka=x["ik_ka"], x_r=x["x_r"]) for x in rows])
+
+    def redispatch(self, contingencies=True, costs=None, fixed=None):
+        r = self.run("redispatch", self.spec, contingencies, costs, fixed)
+        self.artifacts.append(dict(type="redispatch", data=r))
+        return dict(summary=" ".join(r["log"]), changes=r["changes"][:15], remaining=r.get("remaining", [])[:10], ac=r.get("ac"))
+
+    def n_1_1(self, top=20):
+        r = self.run("n_1_1", self.spec, int(top), 5)
+        self.artifacts.append(dict(type="n11", data=r))
+        return dict(summary=" ".join(r["log"]), pairs=r["pairs"][:int(top)])
 
     def unbalanced_faults(self, buses=None, types=None, detail_bus=None):
         r = self.run("run_faults", self.spec, buses or ([detail_bus] if detail_bus else None), types, 1.1, detail_bus)

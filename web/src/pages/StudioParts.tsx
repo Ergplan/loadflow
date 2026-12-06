@@ -10,7 +10,7 @@ export type Cmd =
   | { do: "solve" } | { do: "dcpf" } | { do: "report"; bus: string } | { do: "limits" }
   | { do: "n1"; bus?: string; hops?: number } | { do: "dcc" } | { do: "ptdf" }
   | { do: "tlti"; from: string; to: string; by: "zones" | "areas" | "buses" } | { do: "sc" }
-  | { do: "faults"; bus?: string } | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
+  | { do: "faults"; bus?: string } | { do: "redispatch"; base: boolean } | { do: "n11" } | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
   | { do: "adjust"; what: "taps" | "shunts"; on: boolean } | { do: "scale"; pct: number } | { do: "rating"; mva: number } | { do: "open"; q: string } | { do: "save"; solved: boolean } | { do: "pin" } | { do: "compare" }
   | { do: "dyn" } | { do: "help" } | { do: "sheet"; which: string } | { do: "diagram" };
 
@@ -29,6 +29,8 @@ export function parseCommand(raw: string): Cmd | null {
     return { do: "tlti", from: m[3], to: m[4], by: m[2]?.toLowerCase() === "area" ? "areas" : m[2]?.toLowerCase() === "bus" ? "buses" : "zones" };
   if (/^(ascc|iecs|sc|fault|short ?circuit|fault levels?)$/i.test(s)) return { do: "sc" };
   if ((m = s.match(/^(scmu|faults|unbalanced|slg|fault at|faults at)(?:\s+(\S+))?$/i))) return { do: "faults", bus: m[2] };
+  if ((m = s.match(/^(redispatch|scrd|scopf|sced|dc ?opf)(\s+base)?$/i))) return { do: "redispatch", base: !!m[2] };
+  if (/^(n-?1-?1|n11|n-2|double contingency)$/i.test(s)) return { do: "n11" };
   if (/^(pv|pv ?curve)$/i.test(s)) return { do: "pv" };
   if ((m = s.match(/^qv(?: ?curve)?(?:\s+(?:at\s+)?(\S+))?$/i))) return { do: "qv", bus: m[1] };
   if (/^(chkd|check|data check|validate)$/i.test(s)) return { do: "check" };
@@ -57,6 +59,8 @@ export const HELP: [string, string][] = [
   ["ptdf", "Distribution factors of the most loaded branches"],
   ["transfer zone 5 to zone 1 · TLTI", "First-contingency transfer limit"],
   ["sc · ASCC", "Three-phase fault levels"],
+  ["redispatch · redispatch base", "Least generation change that clears overloads (N-1 secure / base only)"],
+  ["n-1-1", "Every pair of branch outages (DC screen, AC check of the worst)"],
   ["faults [bus] · SCMU", "SLG, LL, LLG and 3-phase faults; with a bus, its contributions"],
   ["pv · qv [bus]", "PV curve · QV curve"],
   ["check · CHKD", "Data check"],
@@ -71,7 +75,7 @@ export const HELP: [string, string][] = [
 ];
 
 /* ------------------------------------------------------------------ study results */
-export function StudyView({ kind, r, bus, onBus }: { kind: string; r: any; bus: (id: any) => string; onBus: (id: string) => void }) {
+export function StudyView({ kind, r, bus, onBus, onApply }: { kind: string; r: any; bus: (id: any) => string; onBus: (id: string) => void; onApply?: (edits: any[]) => void }) {
   if (!r) return <div className="st-empty">No result yet.</div>;
   const Log = () => <pre className="rpt" style={{ flex: "none", padding: "10px 14px" }}>{(r.log || []).join("\n")}</pre>;
   if (kind === "dcpf") return (
@@ -118,6 +122,23 @@ export function StudyView({ kind, r, bus, onBus }: { kind: string; r: any; bus: 
     <div className="sheet"><Log />
       <Tbl rows={r.items} cols={[["severity", "Severity"], ["kind", "What"], ["where", "Where"], ["what", "Finding"]]} sev />
     </div>);
+  if (kind === "redispatch") return (
+    <div className="sheet"><Log />
+      <div className="sheet-tools">
+        {r.edits?.length ? <button className="go" onClick={() => onApply?.(r.edits)}>Apply to the case ({r.edits.length} unit change{r.edits.length > 1 ? "s" : ""})</button> : <span className="note">Nothing to apply.</span>}
+        <span className="note">Applying adds the new outputs as data changes; solve to see the AC result.</span>
+      </div>
+      <Tbl rows={r.changes.map((c: any) => ({ ...c, b: bus(c.bus) }))} cols={[["b", "Unit at bus"], ["idx", "Unit"], ["p_before", "P before (MW)", 1], ["p_after", "P after (MW)", 1], ["change", "Change (MW)", 1], ["pmin", "Pmin", 0], ["pmax", "Pmax", 0]]} />
+      {r.remaining?.length > 0 && (<>
+        <h4 style={{ padding: "0 14px" }}>Overloads redispatch cannot clear</h4>
+        <Tbl rows={r.remaining.map((x: any) => ({ ...x, o: x.outage || "all lines in" }))} cols={[["branch", "Branch"], ["o", "Case"], ["over_mw", "MW over Rate A", 1]]} />
+      </>)}
+    </div>);
+  if (kind === "n11") return (
+    <div className="sheet"><Log />
+      <Tbl rows={r.pairs.map((p: any) => ({ ...p, ac: p.ac_converged === false ? "no AC solution" : p.ac_worst != null ? `${p.ac_worst}%` : "" }))}
+        cols={[["name", "Outage pair"], ["worst_branch", "Worst branch"], ["loading", "DC % Rate A", 0], ["n_over", "Overloads"], ["ac", "AC check"]]} hot="loading" />
+    </div>);
   if (kind === "compare") return (
     <div className="sheet"><Log />
       <Tbl rows={r.rows} cols={[["what", "Element"], ["kind", "Quantity"], ["ref", "Pinned", 4], ["now", "Now", 4], ["diff", "Change", 4]]} />
@@ -148,7 +169,7 @@ export type AgentRun = { prompt: string; status: "running" | "done" | "failed"; 
 const TOOL_LABEL: Record<string, string> = {
   find_buses: "Find buses", solve_loadflow: "Solve load flow", bus_report: "Bus report", set_data: "Change data", list_devices: "List devices",
   run_n1: "AC N-1", dc_contingency: "DC contingency", short_circuit: "Short circuit", transfer_limit: "Transfer limit", pv_curve: "PV curve",
-  qv_curve: "QV curve", unbalanced_faults: "Unbalanced faults", data_checks: "Data check", connection_check: "Connection check", site_ranking: "Site ranking", dynamics: "Dynamics", show_diagram: "Show on diagram",
+  qv_curve: "QV curve", redispatch: "Redispatch", n_1_1: "N-1-1", unbalanced_faults: "Unbalanced faults", data_checks: "Data check", connection_check: "Connection check", site_ranking: "Site ranking", dynamics: "Dynamics", show_diagram: "Show on diagram",
 };
 
 export function AgentPanel({ runs, onClose, onOpen }: { runs: AgentRun[]; onClose: () => void; onOpen: (a: any) => void }) {
@@ -187,7 +208,7 @@ export function AgentPanel({ runs, onClose, onOpen }: { runs: AgentRun[]; onClos
 
 const ARTIFACT_LABEL: Record<string, string> = {
   lf: "load flow", n1: "N-1 results", dcc: "DC contingency", sc: "short circuit", tlti: "transfer limit", pv: "PV curve", qv: "QV curve",
-  check: "data check", dyn: "dynamics", faults: "fault study", answer: "connection check", ranking: "site ranking",
+  check: "data check", dyn: "dynamics", faults: "fault study", redispatch: "redispatch", n11: "N-1-1 results", answer: "connection check", ranking: "site ranking",
 };
 
 /* ------------------------------------------------------------------ faults */

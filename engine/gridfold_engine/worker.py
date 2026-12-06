@@ -117,6 +117,16 @@ def export_raw(spec, with_solution=True):
     return R.export_raw(spec, with_solution)
 
 
+def redispatch(spec, contingencies=True, costs=None, fixed=None):
+    from . import opf as O
+    return O.redispatch(spec, contingencies, costs, fixed)
+
+
+def n_1_1(spec, top=60, verify_ac=8):
+    from . import opf as O
+    return O.n_1_1(spec, top, verify_ac)
+
+
 def data_checks(spec):
     from . import studies as S
     return S.data_checks(spec)
@@ -124,7 +134,7 @@ def data_checks(spec):
 
 FUNCS = {f.__name__: f for f in (describe, network_tables, run_loadflow, run_contingency, run_dynamics, grid_strength,
                                  max_size, dc_loadflow, distribution, dc_contingency, transfer_limit, pv_curve,
-                                 qv_curve, data_checks, run_faults, export_raw)}
+                                 qv_curve, data_checks, run_faults, export_raw, redispatch, n_1_1)}
 
 
 def call(name: str, *args):

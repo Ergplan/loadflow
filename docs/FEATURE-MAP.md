@@ -33,8 +33,8 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Distribution factors (DFAX, PTDF/OTDF) | `ptdf` for the most loaded branches; LODF inside DC contingency | numpy / scipy | done |
 | DC contingency screening | `dcc`: every branch outage by LODF against Rate A; islanding flagged | numpy / scipy | done |
 | Transfer limit (TLTG / TLTI style, FCITC) | `transfer zone 5 to zone 1` or the panel; base and first-contingency limits | numpy / scipy | done (DC) |
-| Multi-level contingency (N-1-1, N-2) | — | — | planned |
-| Corrective action / redispatch after an outage | Connection checks redispatch; no general corrective action | — | planned (with OPF) |
+| Multi-level contingency (N-1-1) | `n-1-1`: every pair of outages (branches; three-winding transformers trip whole) screened with multi-outage distribution factors, new overloads only, worst pairs checked with AC load flows | numpy (`opf.n_1_1`) | done |
+| Security-constrained redispatch | `redispatch` (N-1 secure) / `redispatch base`: fewest MW moved, or least cost with prices; overloads generation cannot clear are listed; AC check; result can be applied to the case | scipy `linprog` (HiGHS) (`opf.redispatch`) | done (DC; outage constraints per branch) |
 
 ## Faults
 
@@ -56,7 +56,8 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 
 | PSS/E function | GridFold AI | Library | Status |
 |---|---|---|---|
-| OPF, economic dispatch | — | LTB AMS or pandapower OPF | planned (stage C) |
+| Economic dispatch (DC, with network limits) | `redispatch` with prices per unit (agent or API `costs`) | scipy `linprog` (HiGHS) | done (no price entry form in the Studio yet) |
+| AC OPF (losses, voltages, reactive limits) | — | pandapower OPF or LTB AMS | planned |
 
 ## Equivalents and switching
 

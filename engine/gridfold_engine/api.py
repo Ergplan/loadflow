@@ -228,6 +228,10 @@ def _clamp(p: dict) -> dict:
             except (TypeError, ValueError):
                 p.pop(k)
     num("step", 0.005, 1.0); num("max_scale", 1.0, 5.0); num("v_hi", 0.8, 1.3); num("v_lo", 0.3, 1.2)
+    num("top", 1, 500); num("verify_ac", 0, 20)
+    for k in ("top", "verify_ac"):
+        if k in p:
+            p[k] = int(p[k])
     num("max_seconds", 10, 600); num("tf", 0.5, 60); num("hops", 1, 6); num("c", 0.9, 1.1)
     for k in ("buses", "branches", "events"):
         if isinstance(p.get(k), list):
@@ -262,6 +266,8 @@ STUDY_FUNCS = {
     "pv": ("pv_curve", ("PV curve", [("step", 0.05), ("max_scale", 3.0), ("monitor", None)])),
     "qv": ("qv_curve", ("QV curve", [("bus", None), ("v_hi", 1.10), ("v_lo", 0.70), ("step", 0.02)])),
     "check": ("data_checks", ("Checking the data", [])),
+    "redispatch": ("redispatch", ("Security-constrained redispatch", [("contingencies", True), ("costs", None), ("fixed", None)])),
+    "n11": ("n_1_1", ("N-1-1 screening", [("top", 60), ("verify_ac", 8)])),
     "raw": ("export_raw", ("Saving the case as RAW", [("with_solution", True)])),
     "faults": ("run_faults", ("Fault study", [("buses", None), ("types", None), ("c", 1.1), ("detail_bus", None)])),
 }

@@ -50,7 +50,8 @@ class _Net:
         self.br = rows
         self.br_idx = [str(L.idx.v[k]) for k, *_ in rows]
         # engineers know a branch by its ends: "ISL220-- – BRY220--", numbered when parallel
-        bname = {str(i): str(n).strip() or str(i) for i, n in zip(ss.Bus.idx.v, ss.Bus.name.v)}
+        bname = {str(i): (("3-wdg " + str(n).strip().replace("_", "/")) if E.re.fullmatch(r"\d+_\d+_\d+", str(n).strip())
+                          else str(n).strip() or str(i)) for i, n in zip(ss.Bus.idx.v, ss.Bus.name.v)}
         pair_n: dict = {}
         self.br_name = {}
         for k, *_ in rows:

@@ -14,7 +14,7 @@ import { AgentPanel, FaultsView, HELP, StudyView, parseCommand, type AgentRun, t
  */
 
 type View = "diagram" | "sheet" | "report" | "n1" | "sc" | "dyn" | "study";
-const STUDY_NAME: Record<string, string> = { dcpf: "DC load flow", dcc: "DC contingency", ptdf: "Distribution factors", tlti: "Transfer limit", pv: "PV curve", qv: "QV curve", check: "Data check", compare: "Case comparison", faults: "Fault study" };
+const STUDY_NAME: Record<string, string> = { dcpf: "DC load flow", dcc: "DC contingency", ptdf: "Distribution factors", tlti: "Transfer limit", pv: "PV curve", qv: "QV curve", check: "Data check", compare: "Case comparison", faults: "Fault study", redispatch: "Redispatch", n11: "N-1-1" };
 type Sheet = "bus" | "load" | "machine" | "branch" | "trafo" | "shunt" | "area";
 type Edit = { model: string; param: string; idx: string | number; value: number; shown: number };
 
@@ -172,6 +172,14 @@ export function Studio({ engine }: { engine: EngineState }) {
     const r = { rows: rows.slice(0, 400), log: [`Compared with the pinned solution: ${rows.filter((x) => x.kind.startsWith("V")).length} bus voltages moved by 0.001 pu or more, ${rows.filter((x) => !x.kind.startsWith("V")).length} branch flows by 0.5 MW or more.`, `Losses ${fmt(pinned.summary.p_loss, 2)} → ${fmt(lf.summary.p_loss, 2)} MW; lowest voltage ${fmt(pinned.summary.v_min, 4)} → ${fmt(lf.summary.v_min, 4)} pu.`] };
     setStudies((s) => ({ ...s, compare: r })); setStudyKind("compare"); setView("study"); say(...r.log);
   }
+  function applyEdits(list: any[]) {
+    const mva = t?.mva || 100;
+    setEdits((cur) => {
+      const m = { ...cur };
+      for (const e of list) m[`${e.model}|${e.idx}|${e.param}`] = { ...e, shown: ["p0", "q0", "qmax", "qmin", "b", "g"].includes(e.param) ? e.value * mva : e.param === "phi" ? (e.value * 180) / Math.PI : e.value };
+      return m;
+    });
+  }
   function applyArtifact(a: any, open = false) {
     const mva = t?.mva || 100;
     if (a.type === "lf") setLf(a.data);
@@ -232,6 +240,8 @@ export function Studio({ engine }: { engine: EngineState }) {
       case "tlti": { const by = c.by; setTlti({ by, from: c.from, to: c.to }); const conv = (x: string) => by === "buses" ? x.split(",") : x.split(",").map((y) => (isNaN(+y) ? y : +y)); await study("tlti", { source: { [by]: conv(c.from) }, sink: { [by]: conv(c.to) } }); break; }
       case "sc": await runSc(); break;
       case "faults": { const id = c.bus ? resolveBus(c.bus) : null; if (c.bus && !id) break; await study("faults", id ? { detail_bus: id } : {}); break; }
+      case "redispatch": await study("redispatch", { contingencies: !c.base }); break;
+      case "n11": await study("n11"); break;
       case "pv": await study("pv"); break;
       case "qv": { const id = c.bus ? resolveBus(c.bus) : sel; if (id) await study("qv", { bus: id }); else say("Select a bus or type 'qv <bus>'."); break; }
       case "check": await study("check"); break;
@@ -302,7 +312,8 @@ export function Studio({ engine }: { engine: EngineState }) {
           ["Pin this solution", "", () => runCommand("pin")], ["Compare with pinned", "", compare]]} disabled={!t || !!busy} />
         <Menu id="ct" label="Contingency" open={menu} setOpen={setMenu} items={[
           ["AC N-1, whole network", "ACCC", () => runN1()], ["AC N-1 around selected bus", "", () => sel && runN1({ near_bus: sel, hops: 3 })],
-          ["DC contingency screening", "DFAX", () => study("dcc")], ["Distribution factors", "PTDF", () => study("ptdf")],
+          ["DC contingency screening", "DFAX", () => study("dcc")], ["N-1-1 (pairs of outages)", "", () => study("n11")],
+          ["Security-constrained redispatch", "", () => study("redispatch", { contingencies: true })], ["Distribution factors", "PTDF", () => study("ptdf")],
           ["Transfer limit…", "TLTI", () => { setShowOpts(false); setView("study"); setStudyKind("tlti"); }]]} disabled={!t || !!busy} />
         <Menu id="ft" label="Fault" open={menu} setOpen={setMenu} items={[
           ["Three-phase fault levels", "ASCC", runSc], ["All fault types at every bus", "SCMU", () => study("faults")],
@@ -451,7 +462,8 @@ export function Studio({ engine }: { engine: EngineState }) {
                   onDetail={(b) => { setSel(b); study("faults", { detail_bus: b }); }}
                   onRun={() => study("faults", studies.faults?.detail ? { detail_bus: String(studies.faults.detail.bus) } : {})}
                   branchName={(idx) => { const br = t.branches.find((x) => String(x.idx) === idx); return br ? `${busLabel(busById[String(br.bus1)])} – ${busLabel(busById[String(br.bus2)])}` : idx; }} />
-              ) : <StudyView kind={studyKind} r={studies[studyKind]} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} onBus={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }} />}
+              ) : <StudyView kind={studyKind} r={studies[studyKind]} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} onBus={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }}
+                onApply={(list) => { applyEdits(list); say(`Applied ${list.length} unit output change(s) as data changes. Solve to check them with the AC load flow.`); }} />}
             </>
           )}
         </main>
