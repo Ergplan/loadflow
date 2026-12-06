@@ -1,0 +1,31 @@
+# GridFold AI
+
+**gridfoldai.joulewise.tech** · jouleWise's tool for grid connection pre-studies.
+
+Ask a plain question, such as "Can a 30 MW solar plant connect at this substation?", and get an answer in plain English. Behind it run the checks an engineer would do: AC load flow at normal and light load, N-1 outages nearby (with and without the new connection), a fault at the connection point (RMS stability), and a search for the largest size that passes.
+
+```
+ Browser ──▶ Vercel (web/)          ──▶ Cloudflare tunnel ──▶ Mac mini (engine/)
+            React site + /api/engine     https, token-checked     FastAPI + ANDES, process pool
+```
+
+| Folder | What it is | Runs on |
+|---|---|---|
+| `web/` | The site: guided questions, answers, Grid basics, Expert mode. Vite + React, in the joulewise.tech design system. `api/engine.ts` forwards calls to the engine with a shared token. | Vercel |
+| `engine/` | The calculation engine: the Grid Studio V1 engine (ANDES-based, with the PSS/E import fixes validated on the NZ EA cases), study packs and plain-English explanations. | Mac mini |
+| `docs/` | Master build prompt (staged plan for the full product) | — |
+
+## Running it
+
+- **Engine on the Mac mini:** see `engine/README.md`. In short:
+  `git clone https://github.com/Ergplan/loadflow ~/apps/loadflow && bash ~/apps/loadflow/engine/scripts/install-macos.sh`
+- **Site on Vercel:** the project builds `web/` on every push to `main`. It needs the environment variable `ENGINE_TOKEN` (the same value as on the Mac) and a connected Blob store (for the engine's address).
+- **Local development:** start the engine (`cd engine && ENGINE_TOKEN=dev uvicorn gridfold_engine.api:app --port 8070`), then `cd web && npm install && ENGINE_TOKEN=dev npm run dev`.
+
+## When the engine is offline
+
+The site still works: example answers and the practice grid come from saved results in `web/public/demo/`, and the header shows "Engine off".
+
+## Honest limits
+
+This is a pre-study tool. Formal connectivity studies for CTU, Grid-India or a state utility are still done in PSS/E. The engine reads PSS/E RAW v32–34 (plus DYR). GENSAL and GGOV1 are approximated (converted to GENROU and TGOV1), and PSS2A is skipped. The RMS stability results are for screening.

@@ -1,0 +1,201 @@
+"""
+GridFold engine API (runs on the Mac mini).
+
+All study state lives in the request: a "spec" says which network (a stock case or
+an uploaded case id) and what scenario to apply. Uploaded network files are kept on
+disk by content hash. Long studies run as jobs in a process pool; the web app polls.
+
+Run:  uvicorn gridfold_engine.api:app --host 127.0.0.1 --port 8070
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures as cf
+import hashlib
+import json
+import multiprocessing as mp
+import os
+import threading
+import time
+import uuid
+from copy import deepcopy
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from . import core as E
+from . import packs as P
+from . import worker as W
+
+VERSION = "0.2.0"
+TOKEN = os.environ.get("ENGINE_TOKEN", "")
+WORKERS = int(os.environ.get("ENGINE_WORKERS", max(2, (os.cpu_count() or 4) - 2)))
+JOB_TTL = 3 * 3600
+
+app = FastAPI(title="GridFold engine", version=VERSION)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+_pool: cf.ProcessPoolExecutor | None = None
+JOBS: dict[str, dict] = {}
+LOCK = threading.Lock()
+
+
+def pool() -> cf.ProcessPoolExecutor:
+    global _pool
+    if _pool is None:
+        _pool = cf.ProcessPoolExecutor(max_workers=WORKERS, mp_context=mp.get_context("spawn"))
+    return _pool
+
+
+def auth(x_engine_token: str = Header(default="")):
+    if TOKEN and x_engine_token != TOKEN:
+        raise HTTPException(401, "Engine token missing or wrong.")
+
+
+def run_sync(name: str, *args):
+    """Run an engine function in a worker process and unwrap the result."""
+    out = pool().submit(W.call, name, *args).result()
+    if "error" in out:
+        raise E.StudyError(out["error"])
+    return out["ok"]
+
+
+@app.on_event("startup")
+def _startup():
+    # warm every worker so the first study does not pay for ANDES start-up
+    for f in [pool().submit(W.warm) for _ in range(WORKERS)]:
+        try:
+            f.result(timeout=300)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@app.get("/health")
+def health():
+    running = sum(1 for j in JOBS.values() if j["status"] == "running")
+    return dict(ok=True, version=VERSION, workers=WORKERS, running_jobs=running,
+                engine=f"ANDES {E.andes.__version__}", time=time.time())
+
+
+@app.get("/stock", dependencies=[Depends(auth)])
+def stock():
+    return [dict(key=k, label=v["label"]) for k, v in E.STOCK_CASES.items()]
+
+
+class SpecReq(BaseModel):
+    spec: dict
+
+
+def full_spec(s: dict) -> dict:
+    out = deepcopy(E.DEFAULT_SPEC)
+    for k, v in (s or {}).items():
+        if k == "limits":
+            out["limits"] = {**out["limits"], **(v or {})}
+        else:
+            out[k] = v
+    return out
+
+
+@app.post("/describe", dependencies=[Depends(auth)])
+async def describe(req: SpecReq):
+    try:
+        return await asyncio.to_thread(run_sync, "describe", full_spec(req.spec))
+    except E.StudyError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/cases", dependencies=[Depends(auth)])
+async def upload(main: UploadFile = File(...), add: UploadFile | None = File(None)):
+    ext = os.path.splitext(main.filename or "")[1].lower()
+    if ext not in (".raw", ".xlsx", ".json", ".m"):
+        raise HTTPException(400, "The network file must be a PSS/E .raw file (or MATPOWER .m / ANDES .xlsx).")
+    mbytes = await main.read()
+    abytes = await add.read() if add is not None and add.filename else b""
+    if add is not None and add.filename and not add.filename.lower().endswith(".dyr"):
+        raise HTTPException(400, "The dynamic data file must be a PSS/E .dyr file.")
+    cid = hashlib.sha256(mbytes + b"|" + abytes).hexdigest()[:16]
+    folder = os.path.join(E.CASE_DIR, cid)
+    os.makedirs(folder, exist_ok=True)
+    meta_path = os.path.join(folder, "meta.json")
+    if not os.path.exists(meta_path):
+        with open(os.path.join(folder, "case" + ext), "wb") as f:
+            f.write(mbytes)
+        if abytes:
+            with open(os.path.join(folder, "case.dyr"), "wb") as f:
+                f.write(abytes)
+        notes = E.sanitize_raw(os.path.join(folder, "case" + ext)) if ext == ".raw" else []
+        name = main.filename + (f" + {add.filename}" if abytes else "")
+        json.dump(dict(main="case" + ext, add="case.dyr" if abytes else None, name=name,
+                       import_notes=notes, uploaded=time.time()), open(meta_path, "w"))
+    meta = json.load(open(meta_path))
+    spec = full_spec({"source": {"kind": "case", "id": cid}})
+    try:
+        case = await asyncio.to_thread(run_sync, "describe", spec)
+    except E.StudyError as e:
+        raise HTTPException(400, f"The file was saved but could not be read as a network: {e}") from e
+    return dict(id=cid, case=case, import_notes=meta.get("import_notes", []))
+
+
+class JobReq(BaseModel):
+    kind: str                 # loadflow | contingency | dynamics | connection_check
+    spec: dict
+    params: dict = {}
+
+
+def _job_thread(jid: str, req: JobReq):
+    job = JOBS[jid]
+
+    def progress(step, total, msg):
+        job.update(progress=round(step / max(total, 1), 3), message=msg)
+
+    try:
+        spec = full_spec(req.spec)
+        p = req.params or {}
+        if req.kind == "loadflow":
+            progress(0, 1, "Solving the load flow")
+            res = run_sync("run_loadflow", spec)
+        elif req.kind == "contingency":
+            progress(0, 1, "Switching off each line and generator in turn")
+            res = run_sync("run_contingency", spec, p.get("include_gens", True),
+                           float(p.get("max_seconds", 240)), p.get("near_bus"), int(p.get("hops", 3)))
+        elif req.kind == "dynamics":
+            progress(0, 1, "Simulating the disturbance")
+            res = run_sync("run_dynamics", spec, p.get("events", []), float(p.get("tf", 10)), p.get("criteria"))
+        elif req.kind == "connection_check":
+            res = P.connection_check(spec, p["connection"], p.get("options", {}), run_sync, progress)
+        else:
+            raise E.StudyError(f"Unknown study type {req.kind!r}")
+        job.update(status="done", progress=1.0, message="Done", result=res, finished=time.time())
+    except E.StudyError as e:
+        job.update(status="failed", error=str(e), finished=time.time())
+    except Exception as e:  # noqa: BLE001
+        job.update(status="failed", error=f"Unexpected engine error: {type(e).__name__}: {e}",
+                   finished=time.time())
+
+
+@app.post("/jobs", dependencies=[Depends(auth)])
+def create_job(req: JobReq):
+    now = time.time()
+    with LOCK:
+        for k in [k for k, j in JOBS.items() if now - j["created"] > JOB_TTL]:
+            JOBS.pop(k, None)
+        jid = uuid.uuid4().hex[:12]
+        JOBS[jid] = dict(id=jid, kind=req.kind, status="running", progress=0.0,
+                         message="Queued", created=now)
+    threading.Thread(target=_job_thread, args=(jid, req), daemon=True).start()
+    return dict(id=jid)
+
+
+@app.get("/jobs/{jid}", dependencies=[Depends(auth)])
+def get_job(jid: str):
+    j = JOBS.get(jid)
+    if not j:
+        raise HTTPException(404, "This study is no longer on the engine (it may have restarted). Please run it again.")
+    return j
+
+
+@app.exception_handler(HTTPException)
+async def _http(_, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})

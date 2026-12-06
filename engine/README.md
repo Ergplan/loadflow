@@ -1,0 +1,54 @@
+# GridFold engine (Mac mini)
+
+The calculation engine: a small web API (FastAPI) on `127.0.0.1:8070`, running studies in a pool of worker processes, exposed to the website through a Cloudflare quick tunnel.
+
+## Install (once)
+
+In Terminal on the Mac mini:
+
+```bash
+git clone https://github.com/Ergplan/loadflow ~/apps/loadflow && bash ~/apps/loadflow/engine/scripts/install-macos.sh
+```
+
+The script:
+
+1. creates a Python virtual environment and installs ANDES;
+2. creates `~/.gridfold/engine.env` with the shared `ENGINE_TOKEN` (or imports `~/apps/.gridfold-engine.env` if jouleWise placed one there);
+3. installs `cloudflared` with Homebrew if it is missing;
+4. starts two background services that run at login and restart themselves:
+   - `tech.joulewise.gridfold.engine`: the API;
+   - `tech.joulewise.gridfold.tunnel`: the tunnel, which registers its current address with the website every 10 minutes.
+
+## Update
+
+```bash
+cd ~/apps/loadflow && git pull && bash engine/scripts/install-macos.sh
+```
+
+## Check it
+
+```bash
+curl -s http://127.0.0.1:8070/health
+tail -f ~/Library/Logs/gridfold/engine.log ~/Library/Logs/gridfold/tunnel.log
+```
+
+## Stop it
+
+```bash
+launchctl unload ~/Library/LaunchAgents/tech.joulewise.gridfold.*.plist
+```
+
+## API
+
+All calls need the header `x-engine-token`.
+
+| Call | What it does |
+|---|---|
+| `GET /health` | Engine status (no token needed) |
+| `GET /stock` | Built-in cases (practice grid, IEEE 14, WSCC 9, Kundur, NPCC) |
+| `POST /cases` | Upload `main` (.raw) and optional `add` (.dyr); returns a case id |
+| `POST /describe` | `{spec}` → buses, lines, generators, model coverage |
+| `POST /jobs` | `{kind, spec, params}`; kind = `loadflow`, `contingency`, `dynamics` or `connection_check`; returns a job id |
+| `GET /jobs/{id}` | Progress and result |
+
+A `spec` is `{"source": {"kind": "stock", "key": "practice"}}` or `{"source": {"kind": "case", "id": "…"}}`, plus optional `load_scale`, `limits` and `connection`.

@@ -1,0 +1,74 @@
+// Talks to the engine through /api/engine (a Vercel function that adds the token).
+// When the engine is offline, the practice grid and the example answers still work
+// from saved results in /demo, so the site always has something to show.
+
+export type Bus = { idx: number | string; name: string; display?: string; Vn: number; area?: unknown };
+export type Line = { idx: string; name: string; bus1: number | string; bus2: number | string; trafo: boolean; rate: number | null; x: number; r: number; b: number };
+export type Gen = { idx: string; name: string; type: string; bus: number | string; p_mw: number; dyn: { model: string; idx: string } | null };
+export type Case = {
+  label: string; mva: number; freq: number; buses: Bus[]; lines: Line[]; gens: Gen[];
+  loads: { idx: string; bus: number | string; p_mw: number; q_mvar: number }[];
+  dynamic_models: Record<string, number>; counts: Record<string, number>; has_dynamics: boolean;
+  conn_bus?: number | string | null; topology_notes?: string[];
+};
+export type Source = { kind: "stock"; key: string } | { kind: "case"; id: string; name?: string };
+export type Job = { id: string; status: "running" | "done" | "failed"; progress: number; message: string; result?: any; error?: string; kind: string };
+
+export class EngineError extends Error {
+  offline: boolean;
+  constructor(msg: string, offline = false) { super(msg); this.offline = offline; }
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetch("/api/engine" + path, init);
+  } catch {
+    throw new EngineError("Can't reach the server. Check your internet connection.", true);
+  }
+  let data: any = null;
+  try { data = await r.json(); } catch { /* not json */ }
+  if (!r.ok) throw new EngineError(data?.error || `The engine returned an error (${r.status}).`, !!data?.offline || r.status === 503);
+  return data as T;
+}
+
+export const health = () => call<{ ok: boolean; version: string; workers: number; engine: string }>("/health");
+
+export async function describe(spec: any): Promise<Case> {
+  try {
+    return await call<Case>("/describe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec }) });
+  } catch (e) {
+    if (e instanceof EngineError && e.offline && spec?.source?.kind === "stock" && spec.source.key === "practice" && !spec.connection) {
+      const r = await fetch("/demo/practice-case.json");
+      if (r.ok) return (await r.json()) as Case;
+    }
+    throw e;
+  }
+}
+
+export const uploadCase = (main: File, add?: File | null) => {
+  const fd = new FormData();
+  fd.append("main", main);
+  if (add) fd.append("add", add);
+  return call<{ id: string; case: Case; import_notes: string[] }>("/cases", { method: "POST", body: fd });
+};
+
+export const startJob = (kind: string, spec: any, params: any = {}) =>
+  call<{ id: string }>("/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, spec, params }) });
+
+export const getJob = (id: string) => call<Job>("/jobs/" + id);
+
+export async function waitJob(id: string, onTick?: (j: Job) => void): Promise<Job> {
+  for (;;) {
+    const j = await getJob(id);
+    onTick?.(j);
+    if (j.status !== "running") return j;
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+
+export const DEMOS = [
+  { id: "solar30", title: "30 MW solar plant at Solar Park", file: "/demo/answer-solar30.json" },
+  { id: "solar120", title: "120 MW solar plant at Solar Park", file: "/demo/answer-solar120.json" },
+  { id: "dc40", title: "40 MW data centre at Market Square", file: "/demo/answer-dc40.json" },
+];

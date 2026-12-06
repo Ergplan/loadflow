@@ -1,0 +1,58 @@
+// Forwards /api/engine/* to the GridFold engine on the Mac mini, adding the engine token.
+// The engine's address comes from ENGINE_URL, or from the address the engine registered
+// itself (see register.ts) when it runs behind a tunnel whose address can change.
+import { list } from "@vercel/blob";
+
+let cached: { url: string; at: number } | null = null;
+
+async function engineUrl(): Promise<string | null> {
+  if (process.env.ENGINE_URL) return process.env.ENGINE_URL.replace(/\/$/, "");
+  if (cached && Date.now() - cached.at < 30_000) return cached.url;
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
+  try {
+    const { blobs } = await list({ prefix: "engine/registration.json", limit: 1 });
+    if (!blobs.length) return null;
+    const r = await fetch(blobs[0].url + "?t=" + Date.now(), { cache: "no-store" });
+    const j = (await r.json()) as { url?: string };
+    if (!j.url) return null;
+    cached = { url: j.url.replace(/\/$/, ""), at: Date.now() };
+    return cached.url;
+  } catch {
+    return null;
+  }
+}
+
+async function handle(request: Request): Promise<Response> {
+  const u = new URL(request.url);
+  const path = u.searchParams.get("p") || "/health";
+  if (!/^\/[A-Za-z0-9/_\-.]*$/.test(path)) return Response.json({ error: "Bad path" }, { status: 400 });
+  const base = await engineUrl();
+  if (!base) {
+    return Response.json(
+      { error: "The calculation engine is not connected right now.", offline: true },
+      { status: 503 },
+    );
+  }
+  const headers: Record<string, string> = { "x-engine-token": process.env.ENGINE_TOKEN || "" };
+  const ct = request.headers.get("content-type");
+  if (ct) headers["content-type"] = ct;
+  try {
+    const init: RequestInit = { method: request.method, headers };
+    if (request.method !== "GET" && request.method !== "HEAD") init.body = await request.arrayBuffer();
+    const r = await fetch(base + path, { ...init, signal: AbortSignal.timeout(55_000) });
+    const body = await r.arrayBuffer();
+    return new Response(body, {
+      status: r.status,
+      headers: { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" },
+    });
+  } catch {
+    cached = null;
+    return Response.json(
+      { error: "The calculation engine did not answer. The Mac mini may be asleep or offline.", offline: true },
+      { status: 503 },
+    );
+  }
+}
+
+export function GET(request: Request) { return handle(request); }
+export function POST(request: Request) { return handle(request); }

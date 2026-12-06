@@ -1,0 +1,221 @@
+/* jouleWise site tokens.
+   Carried over from the decarbonisation deck system (Industry ppt · styles/jw-deck.css)
+   and promoted from a .jw-deck scope to the document root, because here it dresses a
+   whole site rather than one embedded section.
+
+   The accent set is semantic, not decorative: a colour always means the same layer of
+   the stack — power, heat, data, evidence — and every use is paired with a text label,
+   so the distinction survives for anyone who cannot separate the hues. */
+
+:root{
+  /* ---- surfaces ----
+     Readers reported the site as "very dark", and measuring it showed why: every
+     surface sat within 1.05:1 of the page, so a card never read as a card and the
+     whole thing was one flat field. These are lifted and spread apart — the page is
+     still dark, but it now has tonal range. */
+  /* Deep charcoal rather than blue-black: neutral, very slightly warm, so the light
+     theme's warm white is its daylight counterpart and not a different site. */
+  --bg:#141517;
+  --bg-soft:#18191c;
+  --panel:#1e1f22;
+  --panel-2:#242528;
+  --line:#2e3033;
+  --line-2:#414347;
+
+  /* ---- ink ----
+     --dim was #5d666c: 3.38:1 on the old background, which fails WCAG AA for normal
+     text. It is the colour of every .note — the scope qualifications and disclaimers,
+     which are exactly the sentences that have to be readable. Now 5.32:1. */
+  --ink:#efeeeb;
+  --body:#cbcac6;
+  --mute:#a19f9a;
+  --dim:#939190;
+
+  /* ---- interaction ----
+     One restrained teal for the things a reader acts on — focus rings, prose links, the
+     theme switch — kept apart from the four layer colours so that green still means
+     power and nothing else. 8.7:1 on the page. */
+  --accent:#5cc3b8;
+
+  /* ---- the four layers of the stack ---- */
+  --power:#3dd68c;    /* green power */
+  --heat:#f2994a;     /* green heat */
+  --data:#5b8def;     /* ergOS */
+  --evidence:#c9a43a; /* esgOS */
+  --green:var(--power);
+  --red:#e0604a;
+  --gold:#b8962e;     /* the wordmark */
+
+  /* ---- type ---- */
+  --sans:"Inter Tight","Inter Tight","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --mono:"IBM Plex Mono","IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+
+  /* A display scale that stays readable from 360px up; clamp() does the work so there
+     are no per-breakpoint font rules to keep in step. */
+  --t-hero:clamp(44px,8.4vw,104px);
+  --t-h1:clamp(38px,6.4vw,76px);
+  --t-h2:clamp(30px,4.6vw,54px);
+  --t-h3:clamp(20px,2.4vw,26px);
+  --t-lede:clamp(17px,1.9vw,21px);
+  --t-body:17px;
+  --t-small:15px;
+  --t-label:10.5px;
+
+  /* ---- measure and rhythm ---- */
+  --page:1280px;      /* outer frame */
+  --read:70ch;        /* prose measure */
+  --gutter:clamp(20px,5vw,56px);
+  --section-y:clamp(64px,9vw,132px);
+  --header-h:64px;
+
+  --ease:cubic-bezier(.22,.7,.3,1);
+  color-scheme:dark;
+}
+
+/* The faint vertical rules that run the height of the page: the deck's signature,
+   and the thing that makes a dark page read as drawn rather than merely dark. */
+:root{
+  --grid-line:rgba(255,255,255,.034);
+  --grid-step:136px;
+}
+
+
+/* ══ Light theme ═══════════════════════════════════════════════════════════
+   Readers found the dark site heavy rather than illegible, so this is a genuine
+   light theme and not a grey compromise: warm white paper, charcoal ink, hairline
+   borders. Every ink and accent below passes WCAG AA (4.5:1) on every surface.
+
+   Every accent is re-derived: #3dd68c is 1.75:1 on a light page and unusable as
+   text, so each one is darkened into the same hue family until it passes AA. The
+   result reads as the same palette because the hues are unchanged.
+
+   The default follows the reader's operating system. To pin the site dark
+   regardless, delete the prefers-color-scheme block below; the toggle keeps working
+   either way. */
+
+:root[data-theme="light"]{
+  --bg:#f7f5f0;
+  --bg-soft:#efece5;
+  --panel:#fffdf9;
+  --panel-2:#faf8f3;
+  --line:#e4e0d7;
+  --line-2:#cdc7bb;
+
+  --ink:#1d1e20;
+  --body:#3b3c3f;
+  --mute:#5a5b5e;
+  --dim:#636466;
+  --accent:#0f6f69;
+
+  --power:#0a7448;
+  --heat:#95500a;
+  --data:#2a5abd;
+  --evidence:#7d5f0d;
+  --green:var(--power);
+  --red:#ab3a27;
+  --gold:#7d600f;
+
+  --grid-line:rgba(14,20,22,.045);
+  color-scheme:light;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]){
+    --bg:#f7f5f0;
+    --bg-soft:#efece5;
+    --panel:#fffdf9;
+    --panel-2:#faf8f3;
+    --line:#e4e0d7;
+    --line-2:#cdc7bb;
+
+    --ink:#1d1e20;
+    --body:#3b3c3f;
+    --mute:#5a5b5e;
+    --dim:#636466;
+    --accent:#0f6f69;
+
+    --power:#0a7448;
+    --heat:#95500a;
+    --data:#2a5abd;
+    --evidence:#7d5f0d;
+    --green:var(--power);
+    --red:#ab3a27;
+    --gold:#7d600f;
+
+    --grid-line:rgba(14,20,22,.045);
+    color-scheme:light;
+  }
+}
+
+/* ══ Instrument surfaces ═══════════════════════════════════════════════════
+   The journey and the hero are instruments, not documents: dense schematics with
+   emissive line work that only reads against a dark ground. They keep the dark
+   tokens in both themes, the way a map or a video player does, and the light page
+   frames them. */
+.stage-dark{
+  --bg:#0c0f11;
+  --bg-soft:#11161a;
+  --panel:#171d22;
+  --panel-2:#1d242a;
+  --line:#272e34;
+  --line-2:#39424a;
+  --ink:#eef0f1;
+  --body:#c8ced2;
+  --mute:#98a2a9;
+  --dim:#7e888f;
+  --power:#3dd68c;
+  --heat:#f2994a;
+  --data:#5b8def;
+  --evidence:#c9a43a;
+  --green:var(--power);
+  --red:#e0604a;
+  --gold:#b8962e;
+  --accent:#5cc3b8;
+  color-scheme:dark;
+}
+
+
+/* ══ Section bands ═════════════════════════════════════════════════════════
+   A wash of colour behind a section, so a long page has rhythm instead of one
+   unbroken field. Six hues: the four semantic accents plus two that carry no
+   meaning at all.
+
+   The decorative pair exist because the semantic four would otherwise have to do
+   decorative work, which is how a colour system stops meaning anything. Bands are
+   backgrounds only — never text — so they carry no contrast obligation, and the
+   wash stays weak enough that body text keeps its own ratio. */
+:root{
+  --band-power:#3dd68c;
+  --band-heat:#f2994a;
+  --band-data:#5b8def;
+  --band-evidence:#c9a43a;
+  --band-teal:#3ec9d6;
+  --band-violet:#9b87f5;
+  /* Light surfaces swallow a tint, so they get more of it. */
+  --band-strength:7%;
+  --band-edge:.5;
+}
+
+:root[data-theme="light"]{
+  --band-power:#0a7448;
+  --band-heat:#95500a;
+  --band-data:#2a5abd;
+  --band-evidence:#7d5f0d;
+  --band-teal:#0e7c86;
+  --band-violet:#5b46b8;
+  --band-strength:9%;
+  --band-edge:.75;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]){
+    --band-power:#0a7448;
+    --band-heat:#95500a;
+    --band-data:#2a5abd;
+    --band-evidence:#7d5f0d;
+    --band-teal:#0e7c86;
+    --band-violet:#5b46b8;
+    --band-strength:9%;
+    --band-edge:.75;
+  }
+}
