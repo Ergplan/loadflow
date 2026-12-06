@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { networkTables, startJob, strength, uploadCase, waitJob, type Source, type Strength } from "../api";
+import { health, networkTables, startJob, strength, uploadCase, waitJob, type Source, type Strength } from "../api";
 import type { EngineState } from "../App";
 import { SingleLine, busLabel, isStar, type Tables } from "../components/SingleLine";
 import { fmt, pctOf } from "../components/ui";
 import { DynPlots } from "./Answer";
+import { AgentPanel, HELP, StudyView, parseCommand, type AgentRun } from "./StudioParts";
 
 /*
  * Studio: the workspace engineers use day to day, laid out like a PSS/E
@@ -12,7 +13,8 @@ import { DynPlots } from "./Answer";
  * scan outages, compute fault levels and run dynamics.
  */
 
-type View = "diagram" | "sheet" | "report" | "n1" | "sc" | "dyn";
+type View = "diagram" | "sheet" | "report" | "n1" | "sc" | "dyn" | "study";
+const STUDY_NAME: Record<string, string> = { dcpf: "DC load flow", dcc: "DC contingency", ptdf: "Distribution factors", tlti: "Transfer limit", pv: "PV curve", qv: "QV curve", check: "Data check", compare: "Case comparison" };
 type Sheet = "bus" | "load" | "machine" | "branch" | "trafo" | "shunt" | "area";
 type Edit = { model: string; param: string; idx: string | number; value: number; shown: number };
 
@@ -43,6 +45,23 @@ export function Studio({ engine }: { engine: EngineState }) {
   const [solvedWith, setSolvedWith] = useState<string>("{}");
   const [ev, setEv] = useState({ type: "fault", bus: "", line: "", gen: "", t: 1, duration: 0.1, tf: 10 });
   const logRef = useRef<HTMLPreElement>(null);
+  const [studies, setStudies] = useState<Record<string, any>>({});
+  const [studyKind, setStudyKind] = useState("dcpf");
+  const [pinned, setPinned] = useState<any>(null);
+  const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [cmd, setCmd] = useState("");
+  const [hist, setHist] = useState<string[]>([]);
+  const [ai, setAi] = useState<{ on: boolean; model?: string }>({ on: false });
+  const [menu, setMenu] = useState<string | null>(null);
+  const [tlti, setTlti] = useState({ by: "zones", from: "", to: "" });
+  const cmdRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    health().then((h) => setAi({ on: !!h.ai, model: h.ai_model })).catch(() => {});
+    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); cmdRef.current?.focus(); } if (e.key === "Escape") setMenu(null); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [engine]);
 
   const say = (...lines: string[]) => {
     const ts = new Date().toLocaleTimeString("en-GB");
@@ -61,7 +80,7 @@ export function Studio({ engine }: { engine: EngineState }) {
   }, [engine]);
 
   useEffect(() => {
-    setT(null); setLf(null); setN1(null); setSc(null); setDyn(null); setEdits({}); setSel(null); setSolvedWith("{}");
+    setT(null); setLf(null); setN1(null); setSc(null); setDyn(null); setEdits({}); setSel(null); setSolvedWith("{}"); setStudies({}); setPinned(null);
     say(`Opening ${source.kind === "stock" ? source.key : source.name || "uploaded case"}…`);
     networkTables({ source }).then((tt) => {
       setT(tt);
@@ -95,9 +114,9 @@ export function Studio({ engine }: { engine: EngineState }) {
     setLf(r); setSolvedWith(used);
     say(...(r.log || [r.converged ? "Converged." : "Did not converge."]));
   }
-  async function runN1() {
-    say("N-1 scan: switching off each branch and machine in turn…");
-    const r = await job("contingency", { include_gens: true }, "N-1 scan");
+  async function runN1(near?: { near_bus: string; hops: number }) {
+    say(near ? `N-1 around bus ${near.near_bus} (${near.hops} levels)…` : "N-1 scan: switching off each branch and machine in turn…");
+    const r = await job("contingency", { include_gens: true, ...(near || {}) }, "N-1 scan");
     if (!r) return;
     setN1(r); setView("n1");
     say(`N-1 done: ${r.results.length} outages · ${r.counts.critical} without solution · ${r.counts.high} with violations · ${r.counts.medium} marginal · ${r.counts.ok} secure.`);
@@ -120,6 +139,108 @@ export function Studio({ engine }: { engine: EngineState }) {
     setDyn(r);
     say(`Dynamics: ${r.verdict}. ${(r.reasons || []).join(" ")}`);
   }
+  async function study(kind: string, params: any = {}) {
+    say(`${STUDY_NAME[kind] || kind}…`);
+    const r = await job(kind, params, STUDY_NAME[kind] || kind);
+    if (!r) return null;
+    setStudies((s) => ({ ...s, [kind]: r })); setStudyKind(kind); setView("study");
+    say(...(r.log || [`${STUDY_NAME[kind]} done.`]));
+    return r;
+  }
+  function compare() {
+    if (!pinned || !lf) { say(pinned ? "Solve the load flow to compare it with the pinned one." : "Pin a solution first (type 'pin' after solving)."); return; }
+    const rows: any[] = [];
+    const pv: Record<string, any> = Object.fromEntries(pinned.buses.map((b: any) => [String(b.idx), b]));
+    for (const b of lf.buses) { const o = pv[String(b.idx)]; if (o && Math.abs(b.v - o.v) >= 0.001) rows.push({ what: `${busLabel(busById[String(b.idx)])}`, kind: "V (pu)", ref: o.v, now: b.v, diff: b.v - o.v }); }
+    const pb: Record<string, any> = Object.fromEntries(pinned.branches.map((b: any) => [String(b.idx), b]));
+    for (const b of lf.branches) { const o = pb[String(b.idx)]; if (o && Math.abs(b.p1 - o.p1) >= 0.5) rows.push({ what: `${b.name} ${b.bus1}–${b.bus2}`, kind: "P from (MW)", ref: o.p1, now: b.p1, diff: b.p1 - o.p1 }); }
+    rows.sort((a, b) => Math.abs(b.diff) / (b.kind.startsWith("V") ? 0.01 : 10) - Math.abs(a.diff) / (a.kind.startsWith("V") ? 0.01 : 10));
+    const r = { rows: rows.slice(0, 400), log: [`Compared with the pinned solution: ${rows.filter((x) => x.kind.startsWith("V")).length} bus voltages moved by 0.001 pu or more, ${rows.filter((x) => !x.kind.startsWith("V")).length} branch flows by 0.5 MW or more.`, `Losses ${fmt(pinned.summary.p_loss, 2)} → ${fmt(lf.summary.p_loss, 2)} MW; lowest voltage ${fmt(pinned.summary.v_min, 4)} → ${fmt(lf.summary.v_min, 4)} pu.`] };
+    setStudies((s) => ({ ...s, compare: r })); setStudyKind("compare"); setView("study"); say(...r.log);
+  }
+  function applyArtifact(a: any, open = false) {
+    const mva = t?.mva || 100;
+    if (a.type === "lf") setLf(a.data);
+    else if (a.type === "n1") { setN1(a.data); if (open) setView("n1"); }
+    else if (a.type === "sc") { setSc(a.data); if (open) setView("sc"); }
+    else if (a.type === "dyn") { setDyn(a.data); if (open) setView("dyn"); }
+    else if (a.type === "select") { setSel(String(a.bus)); if (a.view === "diagram") { setFocus({ bus: String(a.bus), depth: a.depth || 2 }); } setView(a.view); }
+    else if (a.type === "edits") {
+      const m: Record<string, Edit> = {};
+      for (const e of a.edits) m[`${e.model}|${e.idx}|${e.param}`] = { ...e, shown: ["p0", "q0", "qmax", "qmin", "b", "g"].includes(e.param) ? e.value * mva : e.param === "phi" ? (e.value * 180) / Math.PI : e.value };
+      setEdits(m); setSolvedWith(JSON.stringify(m));
+    } else if (STUDY_NAME[a.type]) { setStudies((s) => ({ ...s, [a.type]: a.data })); if (open) { setStudyKind(a.type); setView("study"); } }
+    else if ((a.type === "answer" || a.type === "ranking") && open) {
+      const id = `agent-${Date.now()}`;
+      sessionStorage.setItem(`gf-req-${id}`, "null");
+      sessionStorage.setItem(`gf-agent-${id}`, JSON.stringify(a.data));
+      window.open(`#/answer/${id}?agent=1`, "_blank");
+    }
+  }
+  async function agent(prompt: string) {
+    if (!ai.on) { say(`"${prompt}" isn't a command, and the AI agent isn't set up on this engine (add ANTHROPIC_API_KEY to the engine settings). Type 'help' for commands.`); return; }
+    setAgentOpen(true);
+    const idx = runs.length;
+    setRuns((r) => [...r, { prompt, status: "running", steps: [] }]);
+    say(`Agent: ${prompt}`);
+    try {
+      const j = await startJob("agent", spec, { prompt, context: { selected_bus: sel } });
+      const done = await waitJob(j.id, (x: any) => setRuns((r) => r.map((y, i) => (i === idx ? { ...y, steps: x.steps || y.steps } : y))));
+      if (done.status === "failed") throw new Error(done.error);
+      const res = done.result;
+      for (const a of res.artifacts || []) applyArtifact(a);
+      const last = [...(res.artifacts || [])].reverse().find((a: any) => a.type !== "edits" && a.type !== "lf");
+      if (last) applyArtifact(last, true);
+      setRuns((r) => r.map((y, i) => (i === idx ? { ...y, status: "done", steps: res.steps, answer: res.answer, artifacts: res.artifacts, model: res.model } : y)));
+      say(`Agent finished: ${res.steps.filter((s: any) => s.tool).length} study step(s).`);
+    } catch (e: any) {
+      setRuns((r) => r.map((y, i) => (i === idx ? { ...y, status: "failed", error: e.message } : y)));
+      say(`ERROR agent: ${e.message}`);
+    }
+  }
+  async function runCommand(text: string) {
+    const s = text.trim();
+    if (!s || !t) return;
+    setHist((h) => [s, ...h.filter((x) => x !== s)].slice(0, 30));
+    setCmd("");
+    const c = parseCommand(s);
+    if (!c) { await agent(s); return; }
+    say(`> ${s}`);
+    switch (c.do) {
+      case "help": say("Commands:", ...HELP.map(([a, b]) => `  ${a.padEnd(34)} ${b}`)); break;
+      case "solve": await solve(); break;
+      case "dcpf": await study("dcpf"); break;
+      case "report": { const id = resolveBus(c.bus); if (id) { setSel(id); setView("report"); } break; }
+      case "limits": setView("report"); break;
+      case "n1": { const near = c.bus ? resolveBus(c.bus) : null; if (c.bus && !near) break; await runN1(near ? { near_bus: near, hops: c.hops || 3 } : undefined); break; }
+      case "dcc": await study("dcc"); break;
+      case "ptdf": await study("ptdf"); break;
+      case "tlti": { const by = c.by; setTlti({ by, from: c.from, to: c.to }); const conv = (x: string) => by === "buses" ? x.split(",") : x.split(",").map((y) => (isNaN(+y) ? y : +y)); await study("tlti", { source: { [by]: conv(c.from) }, sink: { [by]: conv(c.to) } }); break; }
+      case "sc": await runSc(); break;
+      case "pv": await study("pv"); break;
+      case "qv": { const id = c.bus ? resolveBus(c.bus) : sel; if (id) await study("qv", { bus: id }); else say("Select a bus or type 'qv <bus>'."); break; }
+      case "check": await study("check"); break;
+      case "find": setSearch(c.q); findBus(c.q); break;
+      case "rating": setOpts((o) => ({ ...o, rating: c.mva })); say(`Unrated branches now count as ${c.mva} MVA (applies to the next study).`); break;
+      case "scale": setOpts((o) => ({ ...o, load_pct: c.pct })); say(`Loads set to ${c.pct}% (solve to apply).`); break;
+      case "open": { const q = c.q.toLowerCase(); const hit = stock.find((x) => x.key.toLowerCase().includes(q) || x.label.toLowerCase().includes(q)); if (hit) setSource({ kind: "stock", key: hit.key }); else say(`No built-in case matches "${c.q}".`); break; }
+      case "pin": if (lf) { setPinned(lf); say("Pinned this solution. Change data or options, solve, then type 'compare'."); } else say("Solve first, then pin."); break;
+      case "compare": compare(); break;
+      case "dyn": setView("dyn"); break;
+      case "diagram": setView("diagram"); break;
+      case "sheet": { const w = c.which.toLowerCase(); const hit = SHEETS.find(([k, l]) => k.startsWith(w) || l.toLowerCase().startsWith(w)); if (hit) { setSheet(hit[0]); setView("sheet"); } break; }
+    }
+  }
+  function resolveBus(q: string): string | null {
+    if (!t) return null;
+    const s = q.trim().toLowerCase();
+    const flat = (x: string) => x.toLowerCase().replace(/\s+/g, "");
+    const hit = t.buses.find((b) => String(b.idx) === s) || t.buses.find((b) => `${b.name} ${b.display || ""}`.toLowerCase().includes(s))
+      || t.buses.find((b) => flat(`${b.name}${b.display || ""}`).includes(flat(s)));
+    if (!hit) { say(`No bus matches "${q}".`); return null; }
+    return String(hit.idx);
+  }
+
   async function onUpload(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
@@ -135,12 +256,11 @@ export function Studio({ engine }: { engine: EngineState }) {
 
   const busById = useMemo(() => Object.fromEntries((t?.buses || []).map((b) => [String(b.idx), b])), [t]);
   const pick = (id: string) => { setSel(id); };
-  const findBus = () => {
-    if (!t || !search.trim()) return;
-    const q = search.trim().toLowerCase();
-    const hit = t.buses.find((b) => String(b.idx) === q) || t.buses.find((b) => `${b.idx} ${b.name} ${b.display || ""}`.toLowerCase().includes(q));
-    if (!hit) { say(`No bus matches "${search}".`); return; }
-    const id = String(hit.idx);
+  const findBus = (qq?: string) => {
+    const raw = qq ?? search;
+    if (!t || !raw.trim()) return;
+    const id = resolveBus(raw);
+    if (!id) return;
     setSel(id);
     if (focus || t.buses.length > 80) setFocus({ bus: id, depth: focus?.depth || 1 });
     setView("diagram");
@@ -149,28 +269,46 @@ export function Studio({ engine }: { engine: EngineState }) {
 
   return (
     <div className="studio">
-      {/* toolbar */}
-      <div className="st-bar">
+      {/* menu bar */}
+      <div className="st-bar" onClick={(e) => { if ((e.target as HTMLElement).closest(".mn") == null) setMenu(null); }}>
         <select value={source.kind === "stock" ? source.key : "upload"} onChange={(e) => e.target.value !== "upload" && setSource({ kind: "stock", key: e.target.value })} aria-label="Case">
           {(stock.length ? stock : [{ key: "practice", label: "Practice grid" }]).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
           {source.kind === "case" && <option value="upload">{source.name || "Uploaded case"}</option>}
         </select>
-        <button onClick={() => setShowOpen(!showOpen)}>Open case…</button>
+        <button onClick={() => setShowOpen(!showOpen)}>Open…</button>
         <span className="st-sep" />
-        <button className="go" onClick={solve} disabled={!t || !!busy}>▶ Solve</button>
-        <button onClick={() => setShowOpts(!showOpts)} aria-pressed={showOpts}>Solution options</button>
-        <button onClick={runN1} disabled={!t || !!busy}>N-1 scan</button>
-        <button onClick={runSc} disabled={!t || !!busy}>Short circuit</button>
-        <button onClick={() => setView("dyn")} disabled={!t}>Dynamics</button>
-        <span className="st-sep" />
-        <input placeholder="Find bus (number or name)" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && findBus()} />
+        <button className="go" onClick={solve} disabled={!t || !!busy} title="AC Newton-Raphson (FNSL)">▶ Solve</button>
+        <Menu id="pf" label="Power flow" open={menu} setOpen={setMenu} items={[
+          ["Solve AC load flow", "FNSL", solve], ["Solution options…", "", () => setShowOpts(true)], ["DC load flow", "DCPF", () => study("dcpf")],
+          ["Limit check report", "VCHK", () => setView("report")], ["Data check", "CHKD", () => study("check")],
+          ["Pin this solution", "", () => runCommand("pin")], ["Compare with pinned", "", compare]]} disabled={!t || !!busy} />
+        <Menu id="ct" label="Contingency" open={menu} setOpen={setMenu} items={[
+          ["AC N-1, whole network", "ACCC", () => runN1()], ["AC N-1 around selected bus", "", () => sel && runN1({ near_bus: sel, hops: 3 })],
+          ["DC contingency screening", "DFAX", () => study("dcc")], ["Distribution factors", "PTDF", () => study("ptdf")],
+          ["Transfer limit…", "TLTI", () => { setShowOpts(false); setView("study"); setStudyKind("tlti"); }]]} disabled={!t || !!busy} />
+        <Menu id="ft" label="Fault" open={menu} setOpen={setMenu} items={[["Three-phase fault levels", "ASCC", runSc]]} disabled={!t || !!busy} />
+        <Menu id="vs" label="Voltage stability" open={menu} setOpen={setMenu} items={[
+          ["PV curve (system loadability)", "PV", () => study("pv")], ["QV curve at selected bus", "QV", () => sel && study("qv", { bus: sel })]]} disabled={!t || !!busy} />
+        <Menu id="dy" label="Dynamics" open={menu} setOpen={setMenu} items={[["Simulate an event…", "", () => setView("dyn")]]} disabled={!t} />
         <span className="st-status">
-          {busy ? <><i className="spin" /> {busy}</> : lf ? (lf.converged ? <span className="ok">● Solved · {lf.iterations} iterations</span> : <span className="bad">● Not converged</span>) : t ? "● Not solved" : "Loading…"}
+          {busy ? <><i className="spin" /> {busy}</> : lf ? (lf.converged ? <span className="ok" title={`${lf.iterations} Newton iterations in total`}>● Solved · {lf.passes ? `${lf.passes} control pass${lf.passes > 1 ? "es" : ""}, ` : ""}{lf.iterations} iterations</span> : <span className="bad">● Not converged</span>) : t ? "● Not solved" : "Loading…"}
           {nEdits > 0 && (lf && solvedWith === JSON.stringify(edits)
             ? <span> · {nEdits} data change(s) in this solution</span>
             : <span className="warn"> · {nEdits} change(s) not solved yet</span>)}
+          {pinned && <span> · pinned</span>}
           {engine === "offline" && <span className="bad"> · engine offline</span>}
         </span>
+      </div>
+      {/* command bar */}
+      <div className="st-cmd">
+        <span className="st-cmd-k">{ai.on ? "✦ AI" : "›"}</span>
+        <input ref={cmdRef} list="st-hist" value={cmd} onChange={(e) => setCmd(e.target.value)} disabled={!t}
+          onKeyDown={(e) => { if (e.key === "Enter") runCommand(cmd); }}
+          placeholder={ai.on ? "Ask or command… e.g. “run N-1 around Islington and list the 5 worst outages”, or FNSL, pout 13, transfer zone 5 to zone 1   (Ctrl K)" : "Command… e.g. solve, pout 13, n1, dcc, sc, pv, qv 14, transfer zone 1 to zone 2, find Benmore, help   (Ctrl K)"} />
+        <datalist id="st-hist">{hist.map((h) => <option key={h} value={h} />)}</datalist>
+        <button onClick={() => runCommand(cmd)} disabled={!t || !cmd.trim()}>Run</button>
+        <button onClick={() => setAgentOpen(!agentOpen)} aria-pressed={agentOpen}>{ai.on ? "Agent" : "Agent (off)"}{runs.length ? ` · ${runs.length}` : ""}</button>
+        <input className="st-find" placeholder="Find bus" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && findBus()} />
       </div>
       {showOpen && (
         <form className="st-panel" onSubmit={onUpload}>
@@ -191,7 +329,7 @@ export function Studio({ engine }: { engine: EngineState }) {
         </div>
       )}
 
-      <div className="st-body">
+      <div className={`st-body ${agentOpen ? "with-agent" : ""}`}>
         {/* tree */}
         <nav className="st-tree" aria-label="Network tree">
           <p className="st-h">{t?.label || "Network"}</p>
@@ -206,6 +344,8 @@ export function Studio({ engine }: { engine: EngineState }) {
           <button aria-pressed={view === "n1"} onClick={() => setView("n1")}>N-1 results<span>{n1 ? n1.results.length : ""}</span></button>
           <button aria-pressed={view === "sc"} onClick={() => setView("sc")}>Short circuit</button>
           <button aria-pressed={view === "dyn"} onClick={() => setView("dyn")}>Dynamics plots</button>
+          {Object.keys(studies).length > 0 && <p className="st-h">Studies</p>}
+          {Object.keys(studies).map((k) => <button key={k} aria-pressed={view === "study" && studyKind === k} onClick={() => { setStudyKind(k); setView("study"); }}>{STUDY_NAME[k] || k}</button>)}
           {sel && busById[sel] && (
             <>
               <p className="st-h">Selected bus</p>
@@ -265,7 +405,30 @@ export function Studio({ engine }: { engine: EngineState }) {
           {t && view === "n1" && <N1View n1={n1} run={runN1} onSel={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }} t={t} />}
           {t && view === "sc" && <ScView sc={sc} run={runSc} t={t} />}
           {t && view === "dyn" && <DynView t={t} ev={ev} setEv={setEv} run={runDyn} dyn={dyn} busy={!!busy} />}
+          {t && view === "study" && (
+            <>
+              <div className="st-sub"><b>{STUDY_NAME[studyKind] || studyKind}</b>
+                {studyKind === "tlti" && (
+                  <>
+                    <select value={tlti.by} onChange={(e) => setTlti({ ...tlti, by: e.target.value })}><option value="zones">Zones</option><option value="areas">Areas</option><option value="buses">Buses</option></select>
+                    <span>from</span>
+                    {tlti.by === "buses" ? <input value={tlti.from} onChange={(e) => setTlti({ ...tlti, from: e.target.value })} placeholder="e.g. 42060,46260" />
+                      : <select value={tlti.from} onChange={(e) => setTlti({ ...tlti, from: e.target.value })}><option value="">choose</option>{groups(t, tlti.by).map((g) => <option key={g} value={g}>{g}</option>)}</select>}
+                    <span>to</span>
+                    {tlti.by === "buses" ? <input value={tlti.to} onChange={(e) => setTlti({ ...tlti, to: e.target.value })} placeholder="e.g. 44960" />
+                      : <select value={tlti.to} onChange={(e) => setTlti({ ...tlti, to: e.target.value })}><option value="">choose</option>{groups(t, tlti.by).map((g) => <option key={g} value={g}>{g}</option>)}</select>}
+                    <button className="go" disabled={!tlti.from || !tlti.to || !!busy} onClick={() => {
+                      const conv = (x: string) => x.split(",").map((y) => (isNaN(+y) ? y.trim() : +y));
+                      study("tlti", { source: { [tlti.by]: conv(tlti.from) }, sink: { [tlti.by]: conv(tlti.to) } });
+                    }}>Calculate</button>
+                  </>
+                )}
+              </div>
+              <StudyView kind={studyKind} r={studies[studyKind]} bus={(id) => busLabel(busById[String(id)] || { idx: id, name: "" })} onBus={(id) => { setSel(id); setFocus({ bus: id, depth: 2 }); setView("diagram"); }} />
+            </>
+          )}
         </main>
+        {agentOpen && <AgentPanel runs={runs} onClose={() => setAgentOpen(false)} onOpen={(a) => applyArtifact(a, true)} />}
       </div>
 
       {/* output window */}
@@ -274,6 +437,24 @@ export function Studio({ engine }: { engine: EngineState }) {
         <pre ref={logRef}>{log.join("\n")}</pre>
       </div>
     </div>
+  );
+}
+
+function groups(t: Tables, by: string) {
+  const key = by === "areas" ? "area" : "zone";
+  return [...new Set(t.buses.filter((b) => !isStar(b)).map((b) => String(b[key])))].sort((a, b) => +a - +b);
+}
+
+function Menu({ id, label, items, open, setOpen, disabled }: { id: string; label: string; items: [string, string, () => void][]; open: string | null; setOpen: (x: string | null) => void; disabled?: boolean }) {
+  return (
+    <span className="mn">
+      <button onClick={() => setOpen(open === id ? null : id)} aria-expanded={open === id} disabled={disabled}>{label} ▾</button>
+      {open === id && (
+        <span className="mn-list" role="menu">
+          {items.map(([l, code, fn]) => <button key={l} role="menuitem" onClick={() => { setOpen(null); fn(); }}><span>{l}</span>{code && <kbd>{code}</kbd>}</button>)}
+        </span>
+      )}
+    </span>
   );
 }
 

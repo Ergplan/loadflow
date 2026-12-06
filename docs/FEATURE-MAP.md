@@ -1,0 +1,82 @@
+# GridFold AI against the PSS/E feature set
+
+A working map of the study functions a PSS/E user expects, what GridFold AI does for each today, which open-source library carries the numbers, and what is still to come. The PSS/E manual was used only to list the functions; nothing in this repository reproduces its text.
+
+Status: **done** = in the engine and the Studio, tested · **partial** = works with stated limits · **planned** = not built yet.
+
+## Power flow
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| Read RAW v30–35, .rawx | Upload in Studio; v35 and .rawx converted to v33 first | ANDES, own converter (`psse_convert.py`) | done |
+| Read .sav / .snp | Not readable outside PSS/E. `tools/psse_export.py` turns them into RAW/DYR on a PSS/E machine | psspy (on the user's PSS/E) | partial (untested script) |
+| Full Newton-Raphson (FNSL) | `solve` / ▶ Solve, with tolerance, iteration limit, flat start, var limits | ANDES PFlow | done |
+| Remote voltage regulation, Q limits | Outer loop on PV set points, units at one bus pooled | own (`core.solve_pf`) | done |
+| Transformer tap and switched-shunt adjustment | Not adjusted during the solution | — | planned (stage B) |
+| Area interchange control | Not modelled | — | planned |
+| DC load flow | `dcpf`, compared branch by branch with AC | numpy / scipy sparse (`linear.py`) | done |
+| Spreadsheet view and data changes | Studio sheet: buses, loads, machines, branches, shunts; edits keyed by element and solved on demand | own | done |
+| Bus report (POUT), limit check (VCHK, RATE) | `pout <bus>`, `limits`, Reports view | own | done |
+| Area and zone totals | Reports → summary | own | done |
+| Case compare | `pin` then `compare`: voltage and flow changes, losses | own (client side) | done |
+| Data checks (CHKD-style) | `check`: small impedances, bad ratings, isolated buses, odd set points | own (`studies.data_checks`) | done |
+| Save the edited case back to RAW | — | — | planned (stage B) |
+| Bus split / join, tap a line | — | — | planned |
+| Cross-check of results | OpenLoadFlow used in tests to confirm the converter | pypowsybl | done (tests only) |
+
+## Contingency and linear analysis
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| AC contingency (ACCC) | `n1`, whole network or `n1 <bus> <levels>`; branches and machines; new violations only | ANDES + own (`run_contingency`) | done |
+| Distribution factors (DFAX, PTDF/OTDF) | `ptdf` for the most loaded branches; LODF inside DC contingency | numpy / scipy | done |
+| DC contingency screening | `dcc`: every branch outage by LODF against Rate A; islanding flagged | numpy / scipy | done |
+| Transfer limit (TLTG / TLTI style, FCITC) | `transfer zone 5 to zone 1` or the panel; base and first-contingency limits | numpy / scipy | done (DC) |
+| Multi-level contingency (N-1-1, N-2) | — | — | planned |
+| Corrective action / redispatch after an outage | Connection checks redispatch; no general corrective action | — | planned (with OPF) |
+
+## Faults
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| Three-phase fault levels (ASCC / IEC 60909) | `sc`: Sk″, Ik″, X/R per bus; SCR for connection checks | own (IEC 60909 method, `strength`) | done |
+| Unbalanced faults with sequence data | — | pandapower `shortcircuit` (to check against) | planned (stage B) |
+| Breaker duty | — | — | planned |
+
+## Voltage stability
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| PV analysis | `pv`: loads raised with generation following, held at constant power, nose found by bisection | ANDES + own | done |
+| QV analysis | `qv <bus>`: fictitious condenser holds each voltage; the sweep carries on until the curve turns | ANDES + own | done |
+
+## Optimal power flow and dispatch
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| OPF, economic dispatch | — | LTB AMS or pandapower OPF | planned (stage C) |
+
+## Equivalents and switching
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| Network equivalents | — | — | planned |
+| Switching studies | — | — | not planned |
+
+## Dynamics
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| Read DYR | With the RAW upload | ANDES | done |
+| Time-domain simulation with faults, trips, load steps | Dynamics view: event list, plots of voltage, speed, power | ANDES TDS | done |
+| Plant ride-through for a new connection | Connection check → dynamics | ANDES + own criteria | done |
+| User-written models | ANDES models only | ANDES | partial |
+
+## Diagrams and automation
+
+| PSS/E function | GridFold AI | Library | Status |
+|---|---|---|---|
+| Slider / one-line diagram with flows | Single-line diagram: auto layout, P/Q or % loading, focus on a bus | own SVG | done |
+| Geographic or schematic overview | Isometric site map and network graph | own SVG, vis-network | done |
+| Response files / Python automation | Command bar with PSS/E-style names; HTTP API on the engine | FastAPI | done |
+| Natural-language requests | Command bar sends anything that is not a command to the agent, which plans studies, runs them and explains them; numbers come only from the studies | Anthropic API (`agent.py`) | done (needs a key on the engine) |

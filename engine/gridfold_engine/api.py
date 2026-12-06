@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from . import agent as A
 from . import core as E
 from . import psse_convert as C
 from . import packs as P
@@ -93,7 +94,7 @@ def _shutdown():
 @app.get("/health")
 def health():
     running = sum(1 for j in JOBS.values() if j["status"] == "running")
-    return dict(ok=True, version=VERSION, workers=WORKERS, running_jobs=running,
+    return dict(ok=True, version=VERSION, workers=WORKERS, running_jobs=running, ai=A.available(), ai_model=A.MODEL,
                 engine=f"ANDES {E.andes.__version__}", time=time.time())
 
 
@@ -194,6 +195,18 @@ class JobReq(BaseModel):
     params: dict = {}
 
 
+# job kind -> (worker function, (progress message, [(param, default), ...]))
+STUDY_FUNCS = {
+    "dcpf": ("dc_loadflow", ("DC load flow", [])),
+    "ptdf": ("distribution", ("Distribution factors", [("branches", None)])),
+    "dcc": ("dc_contingency", ("DC contingency screening", [])),
+    "tlti": ("transfer_limit", ("Transfer limit", [("source", {}), ("sink", {}), ("contingencies", True)])),
+    "pv": ("pv_curve", ("PV curve", [("step", 0.05), ("max_scale", 3.0), ("monitor", None)])),
+    "qv": ("qv_curve", ("QV curve", [("bus", None), ("v_hi", 1.10), ("v_lo", 0.70), ("step", 0.02)])),
+    "check": ("data_checks", ("Checking the data", [])),
+}
+
+
 def _job_thread(jid: str, req: JobReq):
     job = JOBS[jid]
 
@@ -213,6 +226,13 @@ def _job_thread(jid: str, req: JobReq):
         elif req.kind == "dynamics":
             progress(0, 1, "Simulating the disturbance")
             res = run_sync("run_dynamics", spec, p.get("events", []), float(p.get("tf", 10)), p.get("criteria"))
+        elif req.kind in STUDY_FUNCS:
+            fn, args = STUDY_FUNCS[req.kind]
+            progress(0, 1, args[0])
+            res = run_sync(fn, spec, *[p.get(k, d) for k, d in args[1]])
+        elif req.kind == "agent":
+            job["steps"] = []
+            res = A.run_agent(str(p.get("prompt", "")), spec, p.get("context") or {}, run_sync, progress, job["steps"])
         elif req.kind == "site_ranking":
             res = P.site_ranking(spec, p["connection"], p.get("options", {}), run_sync, progress)
         elif req.kind == "connection_check":

@@ -77,7 +77,44 @@ def max_size(spec, conn, base_peak, base_light, light):
     return P.max_size(spec, conn, base_peak, base_light, light)
 
 
-FUNCS = {f.__name__: f for f in (describe, network_tables, run_loadflow, run_contingency, run_dynamics, grid_strength, max_size)}
+def dc_loadflow(spec):
+    from . import linear as L
+    return L.dc_loadflow(spec)
+
+
+def distribution(spec, branches=None):
+    from . import linear as L
+    return L.distribution(spec, branches)
+
+
+def dc_contingency(spec):
+    from . import linear as L
+    return L.dc_contingency(spec)
+
+
+def transfer_limit(spec, source, sink, contingencies=True):
+    from . import linear as L
+    return L.transfer_limit(spec, source, sink, contingencies)
+
+
+def pv_curve(spec, step=0.05, max_scale=3.0, monitor=None):
+    from . import studies as S
+    return S.pv_curve(spec, step, max_scale, monitor)
+
+
+def qv_curve(spec, bus, v_hi=1.10, v_lo=0.70, step=0.02):
+    from . import studies as S
+    return S.qv_curve(spec, bus, v_hi, v_lo, step)
+
+
+def data_checks(spec):
+    from . import studies as S
+    return S.data_checks(spec)
+
+
+FUNCS = {f.__name__: f for f in (describe, network_tables, run_loadflow, run_contingency, run_dynamics, grid_strength,
+                                 max_size, dc_loadflow, distribution, dc_contingency, transfer_limit, pv_curve,
+                                 qv_curve, data_checks)}
 
 
 def call(name: str, *args):

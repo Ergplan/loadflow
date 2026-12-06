@@ -36,6 +36,9 @@ ENGINE_TOKEN=$TOKEN
 GRIDFOLD_DATA=$HOME/gridfold-data
 ENGINE_PORT=8070
 PUBLIC_SITE=https://gridfoldai.joulewise.tech
+# AI agent for the Studio command bar (optional). Add your own key on this Mac only:
+# ANTHROPIC_API_KEY=
+# GRIDFOLD_AI_MODEL=claude-sonnet-5-5
 EOT
   chmod 600 "$ENVF"
   echo "Created $ENVF"

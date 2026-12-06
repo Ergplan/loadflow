@@ -185,6 +185,12 @@ def build_system(spec: dict, events: list[dict] | None = None,
             if mdl.n:
                 mdl.u.v = [0] * mdl.n
 
+    # ANDES turns PQ loads into constant impedance below 0.8 pu; voltage-stability
+    # studies need them held at constant power, as PSS/E does with PQBRAK lowered
+    if spec.get("const_power") and ss.PQ.n:
+        # (the limiter took the pq2z flag when the model was built, so lower its threshold)
+        ss.PQ.vmin.v = [0.05] * ss.PQ.n
+
     # load scaling (constant-power loads)
     k = float(spec.get("load_scale", 1.0) or 1.0)
     if ss.PQ.n and k != 1.0:
@@ -215,6 +221,13 @@ def build_system(spec: dict, events: list[dict] | None = None,
         vals = list(mdl.params[ed["param"]].v)
         vals[uid] = float(ed["value"])
         mdl.params[ed["param"]].v = vals
+
+    probe = spec.get("probe")
+    if probe:   # fictitious synchronous condenser for QV curves
+        uid = ss.Bus.idx2uid(_bus_idx(ss, probe["bus"]))
+        ss.add("PV", dict(idx="PV_probe", name="QV probe", bus=ss.Bus.idx.v[uid], Vn=ss.Bus.Vn.v[uid],
+                          Sn=ss.config.mva, p0=0.0, q0=0.0, v0=float(probe["v"]), qmax=99.0, qmin=-99.0,
+                          pmax=1e-4, pmin=-1e-4))
 
     if (spec.get("solver") or {}).get("flat_start"):
         ss.Bus.v0.v = [1.0] * ss.Bus.n
@@ -714,6 +727,7 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     ss._q_limited = {}
     ss.PFlow.run()
     ss._nr_iters = int(ss.PFlow.niter or 0)
+    ss._passes = 1
     if not pv.n or not ss.PFlow.converged or (not enforce_q and not reg):
         return bool(ss.PFlow.converged)
     tol = tol_mvar / ss.config.mva
@@ -776,6 +790,7 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
             break
         ss.PFlow.run()
         ss._nr_iters += int(ss.PFlow.niter or 0)
+        ss._passes += 1
         if not ss.PFlow.converged:
             return False
     ss._q_limited = {k: st for tb, st in state.items() for k in groups.get(tb, [])}
@@ -813,6 +828,7 @@ def pf_results(ss, spec) -> dict:
     lim = {**DEFAULT_SPEC["limits"], **(spec.get("limits") or {})}
     conv = bool(ss.PFlow.converged)
     out: dict[str, Any] = dict(converged=conv, iterations=int(getattr(ss, "_nr_iters", ss.PFlow.niter or 0)),
+                          passes=int(getattr(ss, "_passes", 1)),
                                mva=mva)
     if not conv:
         return out
@@ -962,7 +978,8 @@ def _solution_log(ss, spec, res, var_limits, secs) -> list[str]:
     for i, m in enumerate(mis):
         log.append(f"  iter {i:2d}   largest mismatch {m * ss.config.mva:12.4f} MW/Mvar")
     if res["converged"]:
-        log.append(f"Converged after {res['iterations']} Newton iterations in total ({secs:.2f} s).")
+        log.append(f"Converged after {res['iterations']} Newton iterations in total over {res.get('passes', 1)} "
+                   f"voltage-control pass(es) ({secs:.2f} s).")
         held = len(getattr(ss, "_q_limited", {}) or {})
         if held:
             log.append(f"{held} machine(s) held at a reactive limit.")

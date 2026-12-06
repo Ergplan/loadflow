@@ -11,9 +11,9 @@ Ask a plain question, such as "Can a 30 MW solar plant connect at this substatio
 
 | Folder | What it is | Runs on |
 |---|---|---|
-| `web/` | The site: guided questions, answers, Grid basics, Expert mode. Vite + React, in the joulewise.tech design system. `api/engine.ts` forwards calls to the engine with a shared token. | Vercel |
+| `web/` | The site: guided questions, answers, Grid basics, the Studio (PSS/E-style screens, command bar, agent). Vite + React, in the joulewise.tech design system. `api/engine.ts` forwards calls to the engine with a shared token. | Vercel |
 | `engine/` | The calculation engine: the Grid Studio V1 engine (ANDES-based, with the PSS/E import fixes validated on the NZ EA cases), study packs and plain-English explanations. | Mac mini |
-| `docs/` | Master build prompt (staged plan for the full product) | — |
+| `docs/` | Master build prompt (staged plan for the full product); `FEATURE-MAP.md` (PSS/E functions → status) | — |
 
 ## Running it
 
@@ -21,6 +21,10 @@ Ask a plain question, such as "Can a 30 MW solar plant connect at this substatio
   `git clone https://github.com/Ergplan/loadflow ~/apps/loadflow && bash ~/apps/loadflow/engine/scripts/install-macos.sh`
 - **Site on Vercel:** the project builds `web/` on every push to `main`. It needs the environment variable `ENGINE_TOKEN` (the same value as on the Mac) and a connected Blob store (for the engine's address).
 - **Local development:** start the engine (`cd engine && ENGINE_TOKEN=dev uvicorn gridfold_engine.api:app --port 8070`), then `cd web && npm install && ENGINE_TOKEN=dev npm run dev`.
+
+## Studio and the command bar
+
+The Studio works like a PSS/E session in the browser: open a case, solve, look at the spreadsheet, the single-line diagram and the reports, then run contingency, fault, PV/QV, transfer-limit and dynamics studies from the menus or by typing a command (`help` lists them). With an API key on the engine, a typed request in plain English starts an agent that runs the studies itself. `docs/FEATURE-MAP.md` maps the PSS/E functions to what is built, the library behind each, and what is planned.
 
 ## When the engine is offline
 

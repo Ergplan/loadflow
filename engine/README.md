@@ -19,6 +19,10 @@ The script:
    - `tech.joulewise.gridfold.engine`: the API;
    - `tech.joulewise.gridfold.tunnel`: the tunnel, which registers its current address with the website every 10 minutes.
 
+## AI agent (optional)
+
+The Studio command bar runs PSS/E-style commands (`solve`, `pout 13`, `n1`, `dcc`, `transfer zone 5 to zone 1`, `pv`, `qv 14`, `help`) without any key. Anything else typed there goes to an agent that plans the studies, runs them on this engine and explains the result. To switch it on, open `~/.gridfold/engine.env` on the Mac in a text editor, add a line `ANTHROPIC_API_KEY=` followed by your key, save, and restart the engine (`launchctl kickstart -k gui/$(id -u)/tech.joulewise.gridfold.engine`). Keep the key in that file only: don't paste it into chat, the website or Vercel. `GRIDFOLD_AI_MODEL` picks the model (default `claude-sonnet-5-5`). The agent's figures come only from studies it ran; the step list in the Studio shows each one.
+
 ## Update
 
 ```bash

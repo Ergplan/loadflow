@@ -32,7 +32,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export const health = () => call<{ ok: boolean; version: string; workers: number; engine: string }>("/health");
+export const health = () => call<{ ok: boolean; version: string; workers: number; engine: string; ai?: boolean; ai_model?: string }>("/health");
 
 export async function describe(spec: any): Promise<Case> {
   try {
