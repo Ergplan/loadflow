@@ -262,7 +262,7 @@ function Transformer({ at, col }: { at: [number, number]; col: string }) {
 }
 
 // ---------------------------------------------------------------- layout
-function layout(ids: string[], edges: [string, string][]): Record<string, [number, number]> {
+export function layout(ids: string[], edges: [string, string][]): Record<string, [number, number]> {
   const n = ids.length;
   const idx: Record<string, number> = {};
   ids.forEach((id, i) => (idx[id] = i));

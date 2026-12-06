@@ -216,6 +216,10 @@ def build_system(spec: dict, events: list[dict] | None = None,
         vals[uid] = float(ed["value"])
         mdl.params[ed["param"]].v = vals
 
+    if (spec.get("solver") or {}).get("flat_start"):
+        ss.Bus.v0.v = [1.0] * ss.Bus.n
+        ss.Bus.a0.v = [0.0] * ss.Bus.n
+
     conn = spec.get("connection")
     if conn and conn.get("enabled"):
         add_connection(ss, conn)
@@ -921,14 +925,99 @@ def _shunt_p(ss, v):
 
 
 def run_loadflow(spec: dict) -> dict:
+    t0 = time.time()
     ss = build_system(spec)
-    solve_pf(ss, spec.get("pv2pq", True), spec=spec)
+    sol = spec.get("solver") or {}
+    if sol.get("tol"):
+        ss.PFlow.config.tol = float(sol["tol"])
+    if sol.get("max_iter"):
+        ss.PFlow.config.max_iter = int(sol["max_iter"])
+    var_limits = bool(sol.get("var_limits", spec.get("pv2pq", True)))
+    solve_pf(ss, var_limits, spec=spec)
     res = pf_results(ss, spec)
+    res["log"] = _solution_log(ss, spec, res, var_limits, time.time() - t0)
     if not res["converged"]:
         res["message"] = ("Load flow did not converge. Common causes: too much load or "
                           "generation for the network, an islanded bus, or a very long "
                           "connection line. Try reducing the load scale or the new plant size.")
     return res
+
+
+def _solution_log(ss, spec, res, var_limits, secs) -> list[str]:
+    """Plain progress output, in the spirit of a PSS/E progress window."""
+    sol = spec.get("solver") or {}
+    _, _, label = source_paths(spec)
+    log = [f"Case: {label} ({ss.Bus.n} buses, {ss.Line.n} branches, {ss.PV.n + ss.Slack.n} machines, {ss.PQ.n} loads)"]
+    if spec.get("edits"):
+        log.append(f"Applied {len(spec['edits'])} data change(s) from the spreadsheet.")
+    if float(spec.get("load_scale", 1.0) or 1.0) != 1.0:
+        log.append(f"Loads scaled to {float(spec['load_scale']) * 100:.0f}% (producing generators scaled with them).")
+    log += list(getattr(ss, "_topology_notes", []))
+    log.append(f"Full Newton-Raphson: tolerance {ss.PFlow.config.tol:g} pu, max {ss.PFlow.config.max_iter} iterations, "
+               f"{'flat start' if sol.get('flat_start') else 'start from case voltages'}, "
+               f"generator reactive limits {'applied' if var_limits else 'ignored'}.")
+    mis = [float(m) for m in (getattr(ss.PFlow, "mis", None) or [])]
+    if mis:
+        log.append("Final Newton solve (after the generator voltage and reactive-limit passes):")
+    for i, m in enumerate(mis):
+        log.append(f"  iter {i:2d}   largest mismatch {m * ss.config.mva:12.4f} MW/Mvar")
+    if res["converged"]:
+        log.append(f"Converged after {res['iterations']} Newton iterations in total ({secs:.2f} s).")
+        held = len(getattr(ss, "_q_limited", {}) or {})
+        if held:
+            log.append(f"{held} machine(s) held at a reactive limit.")
+        s = res["summary"]
+        log.append(f"Generation {s['p_gen']:.1f} MW / {s['q_gen']:.1f} Mvar; load {s['p_load']:.1f} MW / "
+                   f"{s['q_load']:.1f} Mvar; losses {s['p_loss']:.2f} MW.")
+        log.append(f"Voltages {s['v_min']:.4f} pu (bus {s['v_min_bus']}) to {s['v_max']:.4f} pu (bus {s['v_max_bus']}); "
+                   f"{s['n_violations']} limit violation(s).")
+    else:
+        log.append("Did not converge.")
+    return log
+
+
+def network_tables(spec: dict) -> dict:
+    """Every device with the fields a PSS/E spreadsheet shows, plus the ids edits refer to."""
+    ss = build_system(spec)
+    mva = ss.config.mva
+    slack = {str(b) for b, u in zip(ss.Slack.bus.v, ss.Slack.u.v) if float(u) > 0}
+    pvb = {str(b) for b, u in zip(ss.PV.bus.v, ss.PV.u.v) if float(u) > 0}
+    buses = []
+    for k in range(ss.Bus.n):
+        i = str(ss.Bus.idx.v[k])
+        code = 4 if float(ss.Bus.u.v[k]) <= 0 else 3 if i in slack else 2 if i in pvb else 1
+        buses.append(dict(idx=_plain(ss.Bus.idx.v[k]), name=str(ss.Bus.name.v[k]), Vn=_f(ss.Bus.Vn.v[k], 3),
+                          type=code, area=_plain(ss.Bus.area.v[k]), zone=_plain(ss.Bus.zone.v[k]),
+                          v0=_f(ss.Bus.v0.v[k], 5), a0=_f(math.degrees(ss.Bus.a0.v[k]), 3)))
+    loads = [dict(idx=_plain(ss.PQ.idx.v[k]), bus=_plain(ss.PQ.bus.v[k]), u=int(ss.PQ.u.v[k]),
+                  p_mw=_f(ss.PQ.p0.v[k] * mva, 3), q_mvar=_f(ss.PQ.q0.v[k] * mva, 3)) for k in range(ss.PQ.n)]
+    machines = []
+    for m in ("Slack", "PV"):
+        mdl = ss.models[m]
+        for k in range(mdl.n):
+            machines.append(dict(idx=_plain(mdl.idx.v[k]), model=m, bus=_plain(mdl.bus.v[k]), u=int(mdl.u.v[k]),
+                                 p_mw=_f(mdl.p0.v[k] * mva, 3), v_set=_f(mdl.v0.v[k], 5),
+                                 qmax=_f(mdl.qmax.v[k] * mva, 3), qmin=_f(mdl.qmin.v[k] * mva, 3),
+                                 pmax=_f(mdl.pmax.v[k] * mva, 3), pmin=_f(mdl.pmin.v[k] * mva, 3),
+                                 mbase=_f(mdl.Sn.v[k], 2), dyn=_dyn_of(ss, mdl.idx.v[k])))
+    branches = []
+    for k in range(ss.Line.n):
+        trafo = bool(ss.Line.trans.v[k]) or abs(ss.Line.tap.v[k] - 1) > 1e-6 or abs(ss.Line.phi.v[k]) > 1e-9 \
+            or abs(ss.Line.Vn1.v[k] - ss.Line.Vn2.v[k]) > 1e-3
+        branches.append(dict(idx=_plain(ss.Line.idx.v[k]), name=str(ss.Line.name.v[k]),
+                             bus1=_plain(ss.Line.bus1.v[k]), bus2=_plain(ss.Line.bus2.v[k]), u=int(ss.Line.u.v[k]),
+                             r=_f(ss.Line.r.v[k], 6), x=_f(ss.Line.x.v[k], 6), b=_f(ss.Line.b.v[k], 6),
+                             rate_a=_f(ss.Line.rate_a.v[k], 2), rate_b=_f(ss.Line.rate_b.v[k], 2),
+                             rate_c=_f(ss.Line.rate_c.v[k], 2), trafo=bool(trafo),
+                             tap=_f(ss.Line.tap.v[k], 5), phi=_f(math.degrees(ss.Line.phi.v[k]), 3)))
+    shunts = [dict(idx=_plain(ss.Shunt.idx.v[k]), bus=_plain(ss.Shunt.bus.v[k]), u=int(ss.Shunt.u.v[k]),
+                   g_mw=_f(ss.Shunt.g.v[k] * mva, 3), b_mvar=_f(ss.Shunt.b.v[k] * mva, 3)) for k in range(ss.Shunt.n)]
+    areas = [dict(idx=_plain(ss.Area.idx.v[k]), name=str(ss.Area.name.v[k])) for k in range(ss.Area.n)]
+    _, _, label = source_paths(spec)
+    return dict(label=label, mva=mva, freq=ss.config.freq, buses=buses, loads=loads, machines=machines,
+                branches=branches, shunts=shunts, areas=areas,
+                has_dynamics=bool(any(ss.models[m].n for m in SYNC_GEN_MODELS)),
+                topology_notes=getattr(ss, "_topology_notes", []))
 
 
 # --------------------------------------------------------------------------

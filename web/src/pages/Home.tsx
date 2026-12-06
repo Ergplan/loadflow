@@ -18,11 +18,11 @@ const QUESTIONS = [
   { href: "#/check/where", n: "04", title: "Where is the best place to connect?",
     text: "Give the plant or load and its size. We try it at the strongest substations and rank them by how much each can take.",
     meta: "About 4 questions · compares up to 40 substations" },
-  { href: "#/expert", n: "05", title: "What happens if a line or generator trips?",
-    text: "Switch off each line and generator in turn and see which outages cause trouble. Opens Expert mode.",
-    meta: "For engineers · full tables" },
-  { href: "#/expert", n: "06", title: "Just show me the network",
-    text: "See the grid as a picture, run a load flow, and explore voltages and flows bus by bus.",
+  { href: "#/studio", n: "05", title: "Open the Studio",
+    text: "The engineer's workspace: single-line diagram with flows, editable spreadsheets, solution options, bus reports, N-1, short circuit and dynamics.",
+    meta: "For engineers · PSS/E-style screens" },
+  { href: "#/studio", n: "06", title: "What happens if a line or generator trips?",
+    text: "Run an N-1 scan in the Studio: every branch and machine switched off in turn, with the worst cases first.",
     meta: "For engineers · upload your own PSS/E file" },
 ];
 

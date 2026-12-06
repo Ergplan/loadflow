@@ -61,6 +61,9 @@ export async function strength(spec: any): Promise<Strength> {
   }
 }
 
+export const networkTables = (spec: any) =>
+  call<import("./components/SingleLine").Tables>("/network", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec }) });
+
 export const uploadCase = (main: File, add?: File | null) => {
   const fd = new FormData();
   fd.append("main", main);

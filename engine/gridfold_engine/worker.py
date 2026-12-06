@@ -18,7 +18,16 @@ def _names_for(spec: dict) -> dict:
 
 
 def describe(spec: dict) -> dict:
-    d = E.describe(spec)
+    return _named(spec, E.describe(spec))
+
+
+def network_tables(spec: dict) -> dict:
+    t = E.network_tables(spec)
+    _named(spec, dict(buses=t["buses"], gens=[], conn_bus=None))
+    return t
+
+
+def _named(spec: dict, d: dict) -> dict:
     names = _names_for(spec)
     src = spec.get("source", {})
     nz = src.get("kind") == "stock" and str(src.get("key", "")).startswith("nz_")
@@ -68,7 +77,7 @@ def max_size(spec, conn, base_peak, base_light, light):
     return P.max_size(spec, conn, base_peak, base_light, light)
 
 
-FUNCS = {f.__name__: f for f in (describe, run_loadflow, run_contingency, run_dynamics, grid_strength, max_size)}
+FUNCS = {f.__name__: f for f in (describe, network_tables, run_loadflow, run_contingency, run_dynamics, grid_strength, max_size)}
 
 
 def call(name: str, *args):

@@ -124,6 +124,15 @@ async def describe(req: SpecReq):
         raise HTTPException(400, str(e)) from e
 
 
+@app.post("/network", dependencies=[Depends(auth)])
+async def network(req: SpecReq):
+    """All devices as spreadsheet tables (bus, load, machine, branch, shunt, area)."""
+    try:
+        return await asyncio.to_thread(run_sync, "network_tables", full_spec(req.spec))
+    except E.StudyError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @app.post("/strength", dependencies=[Depends(auth)])
 async def strength(req: SpecReq):
     """Short-circuit level (grid strength) at every bus."""

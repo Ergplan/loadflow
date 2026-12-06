@@ -204,3 +204,25 @@ def test_connection_on_network_with_three_winding_transformers(run):
     r = P.connection_check(spec, conn, dict(n1=False, dynamics=False, size_search=False), run, lambda *a: None)
     assert r["verdict"] in ("green", "amber", "red")
     assert r["checks"][0]["id"] == "lf_peak"
+
+
+# ---------------------------------------------------------------- Studio: tables, edits, solver options
+def test_network_tables_and_edits(practice):
+    t = E.network_tables(practice)
+    assert len(t["buses"]) == 14 and len(t["machines"]) == 5 and len(t["loads"]) == 11
+    assert {b["type"] for b in t["buses"]} >= {1, 2, 3}
+    assert any(b["trafo"] for b in t["branches"]) and any(not b["trafo"] for b in t["branches"])
+    load = t["loads"][2]
+    base = E.run_loadflow(practice)
+    spec = dict(practice, edits=[dict(model="PQ", param="p0", idx=load["idx"], value=(load["p_mw"] + 30) / t["mva"])])
+    r = E.run_loadflow(spec)
+    assert r["summary"]["p_load"] == pytest.approx(base["summary"]["p_load"] + 30, abs=0.05)
+    assert any("data change" in line for line in r["log"])
+
+
+def test_solver_options_flat_start_same_answer(practice):
+    a = E.run_loadflow(practice)
+    b = E.run_loadflow(dict(practice, solver=dict(flat_start=True, tol=1e-8)))
+    va = {x["idx"]: x["v"] for x in a["buses"]}
+    assert all(abs(x["v"] - va[x["idx"]]) < 1e-3 for x in b["buses"])
+    assert any("flat start" in line for line in b["log"])

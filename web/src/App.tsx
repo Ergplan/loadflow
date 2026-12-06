@@ -5,7 +5,7 @@ import { Home } from "./pages/Home";
 import { Check } from "./pages/Check";
 import { Answer } from "./pages/Answer";
 import { Learn } from "./pages/Learn";
-import { Expert } from "./pages/Expert";
+import { Studio } from "./pages/Studio";
 
 export type Route = { page: string; arg?: string; query: URLSearchParams };
 
@@ -53,7 +53,7 @@ export default function App() {
     case "answer": page = <Answer route={route} engine={engine} />; break;
     case "example": page = <Answer route={route} engine={engine} example />; break;
     case "learn": page = <Learn slug={route.arg} />; break;
-    case "expert": page = <Expert engine={engine} />; break;
+    case "expert": case "studio": page = <Studio engine={engine} />; break;
     default: page = <Home engine={engine} />;
   }
 
@@ -68,7 +68,7 @@ export default function App() {
           <nav className="nav" aria-label="Primary">
             <a href="#/" aria-current={cur("home")}>Ask a question</a>
             <a href="#/learn" aria-current={cur("learn")} className="opt">Grid basics</a>
-            <a href="#/expert" aria-current={cur("expert")}>Expert mode</a>
+            <a href="#/studio" aria-current={route.page === "studio" || route.page === "expert" ? "page" : undefined}>Studio</a>
             <span className="status" title="The calculation engine runs on jouleWise's own server">
               <span className={`dot ${engine === "online" ? "on" : engine === "offline" ? "off" : ""}`} />
               {engine === "online" ? "Engine on" : engine === "offline" ? "Engine off" : "…"}
@@ -80,12 +80,12 @@ export default function App() {
         </div>
       </header>
       <main>{page}</main>
-      <footer className="ftr">
+      {route.page !== "studio" && route.page !== "expert" && <footer className="ftr">
         <div className="ftr-in">
           <span>GridFold AI · grid connection pre-studies · a <span style={{ color: "var(--gold)" }}>joule</span>Wise tool</span>
           <span>Pre-study results. Formal connectivity studies are still done in PSS/E.</span>
         </div>
-      </footer>
+      </footer>}
     </>
   );
 }
