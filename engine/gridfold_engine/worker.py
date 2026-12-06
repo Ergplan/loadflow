@@ -37,7 +37,16 @@ def run_dynamics(spec, events, tf=10.0, criteria=None):
     return E.run_dynamics(spec, events, tf, criteria)
 
 
-FUNCS = {f.__name__: f for f in (describe, run_loadflow, run_contingency, run_dynamics)}
+def grid_strength(spec, buses=None):
+    return E.grid_strength(spec, buses)
+
+
+def max_size(spec, conn, base_peak, base_light, light):
+    from . import packs as P
+    return P.max_size(spec, conn, base_peak, base_light, light)
+
+
+FUNCS = {f.__name__: f for f in (describe, run_loadflow, run_contingency, run_dynamics, grid_strength, max_size)}
 
 
 def call(name: str, *args):

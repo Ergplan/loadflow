@@ -48,7 +48,16 @@ All calls need the header `x-engine-token`.
 | `GET /stock` | Built-in cases (practice grid, IEEE 14, WSCC 9, Kundur, NPCC) |
 | `POST /cases` | Upload `main` (.raw) and optional `add` (.dyr); returns a case id |
 | `POST /describe` | `{spec}` → buses, lines, generators, model coverage |
-| `POST /jobs` | `{kind, spec, params}`; kind = `loadflow`, `contingency`, `dynamics` or `connection_check`; returns a job id |
+| `POST /strength` | `{spec}` → short-circuit level (IEC 60909, c = 1.1) at every bus |
+| `POST /jobs` | `{kind, spec, params}`; kind = `loadflow`, `contingency`, `dynamics`, `connection_check` or `site_ranking`; returns a job id |
 | `GET /jobs/{id}` | Progress and result |
 
 A `spec` is `{"source": {"kind": "stock", "key": "practice"}}` or `{"source": {"kind": "case", "id": "…"}}`, plus optional `load_scale`, `limits` and `connection`.
+
+## Tests
+
+```bash
+cd ~/apps/loadflow/engine && .venv/bin/pip install pytest && .venv/bin/python -m pytest -q
+```
+
+About a minute. The New Zealand golden cases run only when you point at the cleaned EA RAW files: `--nz=/path/to/folder`.

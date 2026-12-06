@@ -1333,3 +1333,88 @@ def _simulate(spec: dict, events: list[dict], tf: float = 10.0,
     return dict(t=tt.round(4).tolist(), series=series, metrics=metrics,
                 verdict=verdict, reasons=reasons, freq=fn, events=events, tf=tf,
                 has_ibr=bool(ibr_names), notes=[])
+
+
+# --------------------------------------------------------------------------
+# Grid strength: short-circuit level and SCR (IEC 60909 equivalent source)
+# --------------------------------------------------------------------------
+def _ybus(ss, include_shunts: bool = False):
+    """Positive-sequence bus admittance matrix from the same branch model ANDES
+    uses in the load flow. For short circuits (IEC 60909) line charging and
+    shunts are left out (include_shunts=False)."""
+    nb = ss.Bus.n
+    pos = {str(b): k for k, b in enumerate(ss.Bus.idx.v)}
+    Y = np.zeros((nb, nb), dtype=complex)
+    L = ss.Line
+    for k in range(L.n):
+        if not L.u.v[k]:
+            continue
+        i, j = pos[str(L.bus1.v[k])], pos[str(L.bus2.v[k])]
+        ys = complex(L.ghk.v[k], L.bhk.v[k])               # series admittance (ANDES sign convention)
+        ysh = complex(L.gh.v[k], L.bh.v[k]) if include_shunts else 0
+        it, it2, phi = L.itap.v[k], L.itap2.v[k], L.phi.v[k]
+        Y[i, i] += it2 * (ys + ysh)
+        Y[j, j] += ys + ysh
+        Y[i, j] += -it * ys * np.exp(1j * phi)
+        Y[j, i] += -it * ys * np.exp(-1j * phi)
+    if include_shunts:
+        for k in range(ss.Shunt.n):
+            if ss.Shunt.u.v[k]:
+                Y[pos[str(ss.Shunt.bus.v[k])], pos[str(ss.Shunt.bus.v[k])]] += complex(ss.Shunt.g.v[k], ss.Shunt.b.v[k])
+    return Y, pos
+
+
+def grid_strength(spec: dict, buses: list | None = None, c_max: float = 1.1) -> dict:
+    """
+    Three-phase short-circuit level at each bus by the IEC 60909 equivalent
+    voltage source: Sk'' = c * Sbase / |Zth|, where Zth is the Thevenin impedance
+    of the network with every synchronous machine represented by its subtransient
+    reactance. Loads, line charging and inverter plants are left out, as the
+    standard does for the maximum case without correction factors.
+    """
+    ss = build_system(spec)
+    solve_pf(ss, spec.get("pv2pq", True), spec=spec)   # also completes the branch services
+    mva = ss.config.mva
+    Y, pos = _ybus(ss, include_shunts=False)
+    assumed = []
+    machine = {}
+    for m, xname in (("GENROU", "xd2"), ("GENCLS", "xd1")):
+        mdl = ss.models.get(m)
+        if mdl is not None and mdl.n:
+            for k in range(mdl.n):
+                if mdl.u.v[k]:
+                    machine[str(mdl.gen.v[k])] = float(getattr(mdl, xname).v[k])
+    for mdl_name in ("Slack", "PV"):
+        mdl = ss.models[mdl_name]
+        for k in range(mdl.n):
+            if not mdl.u.v[k]:
+                continue
+            gid = str(mdl.idx.v[k])
+            if gid == "PV_conn":
+                continue          # the new inverter plant is not part of the existing grid's strength
+            x = machine.get(gid)
+            if x is None or x <= 0:
+                sn = float(mdl.Sn.v[k]) if float(mdl.Sn.v[k]) > 0 else mva
+                x = 0.25 * mva / sn
+                assumed.append(gid)
+            Y[pos[str(mdl.bus.v[k])], pos[str(mdl.bus.v[k])]] += 1 / complex(0, x)
+    live = [k for k in range(ss.Bus.n) if float(ss.Bus.u.v[k]) > 0 and abs(Y[k, k]) > 1e-9]
+    Yl = Y[np.ix_(live, live)]
+    try:
+        Z = np.linalg.inv(Yl)
+    except np.linalg.LinAlgError as e:
+        raise StudyError("Could not compute short-circuit levels: part of the network has no source.") from e
+    want = None if not buses else {str(b) for b in buses}
+    out = {}
+    for n, k in enumerate(live):
+        bid = str(ss.Bus.idx.v[k])
+        if want is not None and bid not in want:
+            continue
+        z = Z[n, n]
+        sk = c_max * mva / abs(z)
+        vn = float(ss.Bus.Vn.v[k])
+        out[bid] = dict(bus=_plain(ss.Bus.idx.v[k]), sk_mva=_f(sk, 1),
+                        ik_ka=_f(sk / (math.sqrt(3) * vn), 2) if vn > 0 else None,
+                        x_r=_f(z.imag / z.real, 1) if abs(z.real) > 1e-9 else None, kv=_f(vn, 1))
+    return dict(buses=out, c=c_max, assumed_machines=assumed,
+                method="IEC 60909 equivalent voltage source, maximum case (c = 1.1), no correction factors")

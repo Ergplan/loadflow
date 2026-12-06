@@ -52,7 +52,59 @@ export function Answer({ route, example }: { route: Route; engine: EngineState; 
       </Wrap>
     );
   }
+  if (job.result?.kind === "ranking") return <Ranking r={job.result} req={req} example={example} />;
   return <Result r={job.result} req={req} example={example} />;
+}
+
+const VERD: Record<string, string> = { green: "Takes it", amber: "Partly", red: "No" };
+const LIMIT: Record<string, string> = { voltage: "voltage", overload: "overload", "no steady state": "doesn't solve" };
+
+function Ranking({ r, req, example }: { r: any; req: Req | null; example?: boolean }) {
+  const [c, setC] = useState<Case | null>(null);
+  useEffect(() => {
+    if (!req?.net) return;
+    import("../api").then(({ describe }) => describe({ source: req.net.source }).then(setC).catch(() => setC(null)));
+  }, [req?.net && JSON.stringify(req.net.source)]);
+  const conn = r.connection;
+  const greens = r.rows.filter((x: any) => x.verdict === "green").map((x: any) => x.bus);
+  const checkAt = (row: any) => {
+    if (!req) return;
+    sessionStorage.setItem("gf-prefill", JSON.stringify({ ...req, conn: { ...req.conn, poi_bus: row.bus, p_mw: row.full ? conn.p_mw : Math.floor(row.max_mw) } }));
+    go(`#/check/${req.isLoad ? "load" : "plant"}?prefill=1&t=${Date.now()}`);
+  };
+  return (
+    <section className="section">
+      <div className="wrap">
+        <p className="eyebrow">/ Where to connect <i>· {r.case_label}{example ? " · saved example" : ""}</i></p>
+        <div className={`verdict v-${r.verdict}`}>
+          <span className={`badge v-${r.verdict}`}>{r.verdict_text}</span>
+          <div>
+            <h2>{r.headline}</h2>
+            <p className="body" style={{ marginTop: 10 }}>{conn.name}: {fmt(conn.p_mw, 0)} MW, {req?.km ?? conn.line?.km} km of line to each substation.</p>
+          </div>
+        </div>
+        <h3 style={{ marginTop: 34 }}>The substations we tried</h3>
+        <p className="body">Best first. “Takes” is the largest size that keeps voltages and flows within limits at normal and light load.{conn.kind === "ibr" && <> <T k="scr">SCR</T> is grid strength divided by plant size; 3 or more is comfortable.</>}</p>
+        <div className="tablewrap" style={{ maxHeight: "none" }}>
+          <table>
+            <thead><tr><th>#</th><th>Substation</th><th>Voltage</th><th><T k="sclevel">Strength</T></th>{conn.kind === "ibr" && <th>SCR</th>}<th>Takes</th><th>Result</th><th></th></tr></thead>
+            <tbody>{r.rows.map((x: any, i: number) => (
+              <tr key={String(x.bus)}>
+                <td>{i + 1}</td><td>{x.short || x.name}</td><td>{x.kv} kV</td><td>{Math.round(x.sk_mva).toLocaleString()} MVA</td>
+                {conn.kind === "ibr" && <td>{x.scr ?? "–"}</td>}
+                <td>{x.full ? `all ${fmt(conn.p_mw, 0)} MW` : `about ${Math.floor(x.max_mw)} MW${x.limit ? ` (${LIMIT[x.limit] ?? x.limit})` : ""}`}</td>
+                <td><span className={`badge v-${x.verdict}`}>{VERD[x.verdict]}</span></td>
+                <td>{!example && req && <button className="linkbtn" onClick={() => checkAt(x)}>Full check here →</button>}</td>
+              </tr>))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note">{r.note}</p>
+        {c && <div style={{ marginTop: 22 }}><NetworkMap c={c} highlight={greens} /></div>}
+        <div className="btn-row"><a className="btn" href="#/">← Back to the questions</a></div>
+      </div>
+    </section>
+  );
 }
 
 function Wrap({ children }: { children: React.ReactNode }) {

@@ -106,6 +106,15 @@ async def describe(req: SpecReq):
         raise HTTPException(400, str(e)) from e
 
 
+@app.post("/strength", dependencies=[Depends(auth)])
+async def strength(req: SpecReq):
+    """Short-circuit level (grid strength) at every bus."""
+    try:
+        return await asyncio.to_thread(run_sync, "grid_strength", full_spec(req.spec))
+    except E.StudyError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @app.post("/cases", dependencies=[Depends(auth)])
 async def upload(main: UploadFile = File(...), add: UploadFile | None = File(None)):
     ext = os.path.splitext(main.filename or "")[1].lower()
@@ -139,7 +148,7 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
 
 
 class JobReq(BaseModel):
-    kind: str                 # loadflow | contingency | dynamics | connection_check
+    kind: str                 # loadflow | contingency | dynamics | connection_check | site_ranking
     spec: dict
     params: dict = {}
 
@@ -163,6 +172,8 @@ def _job_thread(jid: str, req: JobReq):
         elif req.kind == "dynamics":
             progress(0, 1, "Simulating the disturbance")
             res = run_sync("run_dynamics", spec, p.get("events", []), float(p.get("tf", 10)), p.get("criteria"))
+        elif req.kind == "site_ranking":
+            res = P.site_ranking(spec, p["connection"], p.get("options", {}), run_sync, progress)
         elif req.kind == "connection_check":
             res = P.connection_check(spec, p["connection"], p.get("options", {}), run_sync, progress)
         else:

@@ -46,6 +46,20 @@ export async function describe(spec: any): Promise<Case> {
   }
 }
 
+export type Strength = { buses: Record<string, { bus: number | string; sk_mva: number; ik_ka: number | null; x_r: number | null; kv: number }>; method: string; assumed_machines: string[] };
+
+export async function strength(spec: any): Promise<Strength> {
+  try {
+    return await call<Strength>("/strength", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec }) });
+  } catch (e) {
+    if (e instanceof EngineError && e.offline && spec?.source?.kind === "stock" && spec.source.key === "practice") {
+      const r = await fetch("/demo/practice-strength.json");
+      if (r.ok) return (await r.json()) as Strength;
+    }
+    throw e;
+  }
+}
+
 export const uploadCase = (main: File, add?: File | null) => {
   const fd = new FormData();
   fd.append("main", main);
@@ -71,4 +85,5 @@ export const DEMOS = [
   { id: "solar30", title: "30 MW solar plant at Solar Park", file: "/demo/answer-solar30.json" },
   { id: "solar120", title: "120 MW solar plant at Solar Park", file: "/demo/answer-solar120.json" },
   { id: "dc40", title: "40 MW data centre at Market Square", file: "/demo/answer-dc40.json" },
+  { id: "where-dc60", title: "Where should a 60 MW data centre go?", file: "/demo/answer-where-dc60.json" },
 ];

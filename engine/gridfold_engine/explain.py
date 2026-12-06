@@ -133,7 +133,7 @@ def explain_n1(without: dict | None, withc: dict, namer: Namer) -> dict:
         what = f"the voltage would drop to {pu_words(top.get('v_min'))} at {namer.bus(top.get('v_min_bus'))}"
     status = "fail" if any(r["severity"] in ("high", "critical") for r in worse) else "warn"
     return dict(status=status, title="If something nearby trips (N-1)",
-                sentence=(f"{len(worse)} of the {n} nearby outages get worse with the new connection. "
+                sentence=(f"{len(worse)} of the {n} nearby outages {'gets' if len(worse) == 1 else 'get'} worse with the new connection. "
                           f"The worst: if {namer.outage(top)} trips, {what}."),
                 figures=[dict(label="Outages checked", value=str(n)),
                          dict(label="Made worse by the connection", value=str(len(worse)))],
@@ -169,6 +169,29 @@ def explain_dynamics(d: dict, namer: Namer, where: str) -> dict:
     for note in d.get("notes", []):
         sent += " " + note
     return dict(status=st, title="Straight after a fault (stability)", sentence=sent, figures=figs)
+
+
+def explain_strength(sk: dict | None, p_mw: float, namer: "Namer", where_bus) -> dict:
+    """Short-circuit ratio of an inverter plant: grid strength at its terminals / plant size."""
+    title = "Grid strength at the connection (SCR)"
+    if not sk or not sk.get("sk_mva") or p_mw <= 0:
+        return dict(status="skip", title=title, sentence="Not calculated.", figures=[])
+    scr = sk["sk_mva"] / p_mw
+    figs = [dict(label="Short-circuit level", value=f"{sk['sk_mva']:,.0f} MVA"),
+            dict(label="Short-circuit ratio (SCR)", value=f"{scr:.1f}")]
+    if scr >= 3:
+        st, s = "ok", (f"The grid is strong enough here: its short-circuit level at the plant is "
+                       f"{sk['sk_mva']:,.0f} MVA, {scr:.1f} times the plant size. A ratio of 3 or more is "
+                       "usually comfortable for inverter plants.")
+    elif scr >= 2:
+        st, s = "warn", (f"The grid is on the weak side here: its short-circuit level at the plant is "
+                         f"{sk['sk_mva']:,.0f} MVA, only {scr:.1f} times the plant size. Below 3, inverter "
+                         "plants need careful control tuning and usually a detailed study.")
+    else:
+        st, s = "fail", (f"The grid is weak here: its short-circuit level at the plant is {sk['sk_mva']:,.0f} MVA, "
+                         f"only {scr:.1f} times the plant size. Below 2, inverter plants commonly have stability "
+                         "problems; a stronger point or a smaller plant is usually needed.")
+    return dict(status=st, title=title, sentence=s, figures=figs, scr=round(scr, 2))
 
 
 VERDICT_TEXT = {
@@ -230,6 +253,10 @@ def suggestions(checks: dict[str, dict], conn: dict, size_ok: float | None, name
     if n1 and n1.get("worse"):
         out.append("Problems appear only when a nearby line trips. A second connection path, or an "
                    "agreement to reduce output during outages, is the usual fix.")
+    scr = checks.get("scr")
+    if scr and scr.get("scr") and scr["status"] in ("warn", "fail") and p > 0:
+        out.append(f"For a short-circuit ratio of 3, the plant here should be no larger than about "
+                   f"{int(p * scr['scr'] / 3)} MW, or it should connect at a stronger (higher-voltage) point.")
     dyn = checks.get("dyn")
     if dyn and dyn["status"] == "fail" and p > 0:
         out.append("Try a smaller size: stability problems usually ease as the plant gets smaller compared "

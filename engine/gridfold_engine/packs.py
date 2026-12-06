@@ -61,7 +61,8 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
     do_n1 = opts.get("n1", True)
     do_dyn = opts.get("dynamics", True) and case.get("has_dynamics") and not (
         conn.get("kind") == "ibr" and conn.get("p_mw", 0) < 0)
-    total = 3 + (2 if do_n1 else 0) + (1 if do_dyn else 0) + 1
+    do_scr = conn.get("kind") == "ibr" and conn.get("p_mw", 0) > 0
+    total = 3 + (2 if do_n1 else 0) + (1 if do_dyn else 0) + (1 if do_scr else 0) + 1
     step = 0
     checks: dict[str, dict] = {}
     raw: dict[str, object] = {}
@@ -94,6 +95,18 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
         checks["lf_light"]["status"] = "ok"
         checks["lf_light"]["sentence"] = ("These limits were already broken before the new connection, and it "
                                           "does not add new problems. " + checks["lf_light"]["sentence"])
+
+    if do_scr:
+        tick("Measuring grid strength at the connection")
+        try:
+            cs = connection_spec(spec, conn)
+            st = run("grid_strength", cs, [case.get("conn_bus")])
+            sk = st["buses"].get(str(case.get("conn_bus")))
+            raw["strength"] = st
+            checks["scr"] = X.explain_strength(sk, float(conn["p_mw"]), namer, case.get("conn_bus"))
+        except Exception as e:  # noqa: BLE001
+            checks["scr"] = dict(status="unknown", title="Grid strength at the connection (SCR)",
+                                 sentence=f"Could not be calculated: {e}", figures=[])
 
     if do_n1 and peak.get("converged"):
         tick("Switching off nearby lines one at a time (without the connection)")
@@ -144,7 +157,7 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
         size_ok = round(hi if full_ok else lo, 1)
     progress(total, total, "Done")
 
-    order = ["lf_peak", "lf_light", "n1", "dyn"]
+    order = ["lf_peak", "lf_light", "scr", "n1", "dyn"]
     return dict(
         verdict=verdict,
         verdict_text=X.VERDICT_TEXT[verdict],
@@ -162,3 +175,129 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
         light_load=light,
         raw=raw,
     )
+
+
+# --------------------------------------------------------------------------
+# Site ranking: "Where is the best place to connect?"
+# --------------------------------------------------------------------------
+# Typical per-km values, same table as the web wizard.
+LINE_TYPES = [
+    dict(key="33oh", kv=33, title="33 kV overhead line", r=0.27, x=0.35, b=3.3),
+    dict(key="66oh", kv=66, title="66 kV overhead line", r=0.17, x=0.4, b=2.8),
+    dict(key="132oh", kv=132, title="132 kV overhead line", r=0.12, x=0.4, b=2.9),
+    dict(key="220oh", kv=220, title="220 kV overhead line", r=0.08, x=0.4, b=2.85),
+    dict(key="400oh", kv=400, title="400 kV overhead line", r=0.03, x=0.33, b=3.5),
+]
+
+
+def line_pu(line: dict, kv: float, mva: float) -> dict:
+    """Physical line data (km, ohm/km, uS/km) to per unit on the bus kV.
+    Without r/x, the typical overhead line nearest to the bus voltage is used."""
+    if "r" not in line or "x" not in line:
+        t = min(LINE_TYPES, key=lambda t: abs(t["kv"] - kv))
+        line = dict(line, r=t["r"], x=t["x"], b=t["b"])
+    zb = kv * kv / mva
+    km = float(line.get("km", 5))
+    return dict(r=float(line["r"]) * km / zb, x=float(line["x"]) * km / zb, b=float(line.get("b", 0)) * 1e-6 * km * zb)
+
+
+def max_size(spec: dict, conn: dict, base_peak: dict, base_light: dict, light: float, steps: int = 7) -> dict:
+    """Largest size (<= conn['p_mw']) that adds no new limit violation at normal or light load.
+    Runs inside one worker process."""
+    target = float(conn["p_mw"])
+
+    def ok(p):
+        a = E.run_loadflow(connection_spec(spec, conn, p_mw=p))
+        b = E.run_loadflow(connection_spec(spec, conn, p_mw=p, load_scale=light * spec.get("load_scale", 1.0)))
+        good = bool(a.get("converged") and b.get("converged")
+                    and not X.new_problems(base_peak, a) and not X.new_problems(base_light, b))
+        why = None
+        if not good:
+            if not a.get("converged") or not b.get("converged"):
+                why = "no steady state"
+            else:
+                probs = X.new_problems(base_peak, a) + X.new_problems(base_light, b)
+                why = "voltage" if any(p_["kind"] == "voltage" for p_ in probs) else "overload"
+        return good, why
+
+    full, why_full = ok(target)
+    if full:
+        return dict(max_mw=round(target, 1), full=True, limit=None)
+    lo, hi = 0.0, target
+    for _ in range(steps):
+        mid = (lo + hi) / 2
+        g, _w = ok(mid)
+        lo, hi = (mid, hi) if g else (lo, mid)
+    return dict(max_mw=round(lo, 1), full=False, limit=why_full)
+
+
+def site_ranking(spec: dict, conn: dict, opts: dict, run: Callable, progress: Callable) -> dict:
+    """Try the same plant or load at many candidate buses; rank by the size each can take."""
+    import concurrent.futures as _cf
+    case = run("describe", spec)
+    namer = X.Namer(case["buses"], case["lines"], case["gens"])
+    mva = case["mva"]
+    light = float(opts.get("light_load", 0.6))
+    target = float(conn["p_mw"])
+    is_ibr = conn.get("kind") == "ibr"
+    progress(0, 4, "Measuring grid strength at every substation")
+    st = run("grid_strength", spec)["buses"]
+    min_kv = float(opts.get("min_kv", 0))
+    max_kv = float(opts.get("max_kv", 1e9))
+    cands = [b for b in case["buses"] if str(b["idx"]) in st and min_kv <= float(b["Vn"]) <= max_kv]
+    cands.sort(key=lambda b: -st[str(b["idx"])]["sk_mva"])
+    cands = cands[: int(opts.get("candidates", 12))]
+    if not cands:
+        raise E.StudyError("No substations match the voltage range you chose.")
+    progress(1, 4, "Solving the grid as it is today")
+    base_peak = run("run_loadflow", spec)
+    base_light = run("run_loadflow", {**spec, "load_scale": light * spec.get("load_scale", 1.0)})
+    if not base_peak.get("converged"):
+        raise E.StudyError("The network itself does not solve, so connection points can't be compared.")
+    rows = []
+    done = 0
+    progress(2, 4, f"Trying {len(cands)} substations")
+
+    def one(b):
+        c = dict(conn, poi_bus=b["idx"], **line_pu(conn["line"], float(b["Vn"]), mva))
+        r = run("max_size", spec, c, base_peak, base_light, light)
+        return b, r
+
+    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(one, b) for b in cands]
+        for f in _cf.as_completed(futs):
+            try:
+                b, r = f.result()
+            except Exception as e:  # noqa: BLE001
+                continue
+            sk = st[str(b["idx"])]["sk_mva"]
+            scr = sk / target if (target > 0 and is_ibr) else None
+            fits = r["full"] and (not is_ibr or (scr or 0) >= 3)
+            rows.append(dict(bus=b["idx"], name=namer.bus(b["idx"]), short=namer.short(b["idx"]), kv=b["Vn"],
+                             sk_mva=sk, scr=round(scr, 1) if scr is not None else None,
+                             max_mw=r["max_mw"], full=r["full"], limit=r["limit"],
+                             verdict="green" if fits else ("amber" if r["max_mw"] >= 0.5 * target else "red")))
+            done += 1
+            progress(2 + done / max(len(cands), 1), 4, f"Tried {done} of {len(cands)} substations")
+    rank = {"green": 0, "amber": 1, "red": 2}
+    rows.sort(key=lambda r: (rank[r["verdict"]], -r["max_mw"], -r["sk_mva"]))
+    best = rows[0] if rows else None
+    what = PLANT_TYPES.get(conn.get("type", ""), {}).get("what", "connection")
+    if best and best["verdict"] == "green":
+        n_ok = sum(1 for r in rows if r["verdict"] == "green")
+        headline = (f"{n_ok} of the {len(rows)} substations we tried can take the full {target:.0f} MW {what}. "
+                    f"The strongest is {best['name']}.")
+        verdict = "green"
+    elif best:
+        headline = (f"None of the {len(rows)} substations takes the full {target:.0f} MW comfortably. "
+                    f"The best is {best['name']}, which takes about {int(best['max_mw'])} MW in normal running.")
+        verdict = "amber" if best["max_mw"] >= 0.5 * target else "red"
+    else:
+        headline, verdict = "No substation could be checked.", "grey"
+    progress(4, 4, "Done")
+    return dict(kind="ranking", verdict=verdict, verdict_text=X.VERDICT_TEXT[verdict], headline=headline,
+                rows=rows, connection=conn, case_label=case["label"], light_load=light,
+                limits={**E.DEFAULT_SPEC["limits"], **(spec.get("limits") or {})},
+                note=("Each substation was tested for normal running at normal and light load, and for grid strength "
+                      "(SCR of 3 or more for inverter plants). Outages (N-1) and stability were not run for every "
+                      "substation; run the full connection check on the one you prefer."))

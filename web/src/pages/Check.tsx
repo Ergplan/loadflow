@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { describe, startJob, uploadCase, type Case, type Source } from "../api";
+import { describe, startJob, strength, uploadCase, type Case, type Source, type Strength } from "../api";
 import { go, type EngineState, type Route } from "../App";
 import { NetworkMap } from "../components/NetworkMap";
 import { T } from "../components/ui";
@@ -27,8 +27,15 @@ const LINE_TYPES = [
 
 type Net = { source: Source; label: string };
 
+// Plain-English strength label from the short-circuit level (MVA).
+function strengthWord(sk: number) {
+  return sk >= 2000 ? "very strong" : sk >= 800 ? "strong" : sk >= 300 ? "moderate" : "weak";
+}
+
 export function Check({ route, engine }: { route: Route; engine: EngineState }) {
-  const isLoad = route.arg === "load";
+  const where = route.arg === "where";
+  const [whereLoad, setWhereLoad] = useState(false);
+  const isLoad = where ? whereLoad : route.arg === "load";
   const sizeMode = route.query.get("size") === "1";
   const prefill = route.query.get("prefill");
   const [step, setStep] = useState(0);
@@ -46,7 +53,10 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
   const [rx, setRx] = useState({ r: 0.27, x: 0.35, b: 3.3 });
   const [opts, setOpts] = useState({ n1: true, dynamics: true, size_search: true });
   const [running, setRunning] = useState(false);
+  const [kvRange, setKvRange] = useState<[number, number]>([0, 1e9]);
+  const [nCand, setNCand] = useState(12);
   const [uploading, setUploading] = useState(false);
+  const [sk, setSk] = useState<Strength | null>(null);
 
   // pre-fill from "Try this size" on an answer page
   useEffect(() => {
@@ -64,11 +74,12 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
     setErr(null);
     describe({ source: net.source }).then((cc) => {
       setC(cc);
-      if (!poi || !cc.buses.find((b) => String(b.idx) === poi)) {
-        const dflt = net.source.kind === "stock" && net.source.key === "practice" ? (isLoad ? "9" : "13") : String(cc.buses[0]?.idx ?? "");
-        setPoi(dflt);
-      }
+      const dflt = net.source.kind === "stock" && net.source.key === "practice" ? (isLoad ? "9" : "13") : String(cc.buses[0]?.idx ?? "");
+      // keep a point already chosen (e.g. pre-filled from an answer page) if it exists in this network
+      setPoi((cur) => (cur && cc.buses.find((b) => String(b.idx) === cur) ? cur : dflt));
     }).catch((e) => setErr(e.message));
+    setSk(null);
+    strength({ source: net.source }).then(setSk).catch(() => setSk(null));
   }, [JSON.stringify(net.source)]);
 
   const poiBus = c?.buses.find((b) => String(b.idx) === poi);
@@ -80,8 +91,25 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
   }, [lineKey, poiBus?.Vn]);
   useEffect(() => { if (!own) setRx({ r: lineType.r, x: lineType.x, b: lineType.b }); }, [lineType.key, own]);
 
-  const kinds = isLoad ? LOADS : PLANTS;
-  const steps = ["Network", "Where", "What and how big", "How it connects", "Checks"];
+  const kinds = where ? [...PLANTS, ...LOADS] : isLoad ? LOADS : PLANTS;
+  const steps = where ? ["Network", "", "What and how big", "How it connects", "Which substations"] : ["Network", "Where", "What and how big", "How it connects", "Checks"];
+  const kvs = useMemo(() => [...new Set((c?.buses ?? []).map((b) => b.Vn))].sort((a, b) => a - b), [c]);
+
+  async function runWhere() {
+    if (!c) return;
+    setRunning(true); setErr(null);
+    const conn: any = { type, name: name || "New connection", kind: isLoad ? "load" : "ibr", p_mw: mw,
+      line: own ? { km, r: rx.r, x: rx.x, b: rx.b } : { km } };
+    if (isLoad) {
+      const p = type === "datacentre" ? 0.97 : pf;
+      conn.q_mvar = mw * Math.tan(Math.acos(Math.min(Math.max(p, 0.5), 1)));
+    } else { conn.s_mva = Math.max(mw * 1.1, 1); conn.v_set = 1.0; }
+    try {
+      const job = await startJob("site_ranking", { source: net.source }, { connection: conn, options: { min_kv: kvRange[0], max_kv: kvRange[1], candidates: nCand } });
+      sessionStorage.setItem(`gf-req-${job.id}`, JSON.stringify({ net, conn, km, lineKey: "", lineTitle: own ? "Own line data" : "Typical overhead line for each voltage", opts: {}, isLoad }));
+      go(`#/answer/${job.id}`);
+    } catch (e: any) { setErr(e.message); setRunning(false); }
+  }
 
   async function run() {
     if (!c || !poiBus) return;
@@ -118,15 +146,15 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
     } catch (e: any) { setErr(e.message); } finally { setUploading(false); }
   }
 
-  const next = () => { setStep((s) => Math.min(s + 1, 4)); window.scrollTo(0, 0); };
-  const back = () => setStep((s) => Math.max(s - 1, 0));
+  const next = () => { setStep((s) => Math.min(s + (where && s === 0 ? 2 : 1), 4)); window.scrollTo(0, 0); };
+  const back = () => setStep((s) => Math.max(s - (where && s === 2 ? 2 : 1), 0));
 
   return (
     <section className="section">
       <div className="wrap">
-        <p className="eyebrow">/ {isLoad ? "Can a new load connect here?" : sizeMode ? "How big a plant can this point take?" : "Can a new plant connect here?"}</p>
+        <p className="eyebrow">/ {where ? "Where is the best place to connect?" : isLoad ? "Can a new load connect here?" : sizeMode ? "How big a plant can this point take?" : "Can a new plant connect here?"}</p>
         <div className="steps">
-          {steps.map((s, i) => <span key={s} className={i === step ? "on" : i < step ? "done" : ""}>{i + 1} · {s}</span>)}
+          {steps.map((s, i) => s && <span key={s} className={i === step ? "on" : i < step ? "done" : ""}>{steps.slice(0, i + 1).filter(Boolean).length} · {s}</span>)}
         </div>
         {engine === "offline" && <div className="banner"><b>The engine is offline.</b> You can fill in the questions, but the checks will only run when it is back. Example answers are on the home page.</div>}
         {err && <div className="banner bad">{err}</div>}
@@ -161,12 +189,22 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
             <div className="row">
               <label className="fld">Connection point
                 <select value={poi} onChange={(e) => setPoi(e.target.value)}>
-                  {[...c.buses].sort((a, b) => b.Vn - a.Vn).map((b) => (
-                    <option key={String(b.idx)} value={String(b.idx)}>{busName(b)} · {b.Vn} kV</option>
-                  ))}
+                  {[...c.buses].sort((a, b) => (b.Vn - a.Vn) || ((sk?.buses[String(b.idx)]?.sk_mva ?? 0) - (sk?.buses[String(a.idx)]?.sk_mva ?? 0))).map((b) => {
+                    const s = sk?.buses[String(b.idx)];
+                    return <option key={String(b.idx)} value={String(b.idx)}>{busName(b)} · {b.Vn} kV{s ? ` · ${strengthWord(s.sk_mva)}` : ""}</option>;
+                  })}
                 </select>
               </label>
             </div>
+            {sk?.buses[poi] && (
+              <div className="card" style={{ marginTop: 14 }}>
+                <span className="label">Grid strength at {poiBus ? busName(poiBus) : "this point"}</span>
+                <p style={{ marginTop: 8, color: "var(--ink)" }}>
+                  {strengthWord(sk.buses[poi].sk_mva).replace(/^./, (m) => m.toUpperCase())}: <T k="sclevel">short-circuit level</T> {Math.round(sk.buses[poi].sk_mva).toLocaleString()} MVA.
+                  {!isLoad && <> Comfortable for inverter plants up to about <b>{Math.floor(sk.buses[poi].sk_mva / 3)} MW</b> (the usual rule: <T k="scr">SCR</T> of 3 or more).</>}
+                </p>
+              </div>
+            )}
             <div style={{ marginTop: 18 }}>
               <NetworkMap c={c} highlight={poi ? [poi] : []} onPick={setPoi} />
             </div>
@@ -178,7 +216,7 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
             <p className="q">What is it, and how big?</p>
             <div className="choice">
               {kinds.map((k) => (
-                <button key={k.key} aria-pressed={type === k.key} onClick={() => { setType(k.key); if (name.startsWith("New ")) setName("New " + k.title.toLowerCase()); }}>
+                <button key={k.key} aria-pressed={type === k.key} onClick={() => { setType(k.key); setWhereLoad(LOADS.some((l) => l.key === k.key)); if (name.startsWith("New ")) setName("New " + k.title.toLowerCase()); }}>
                   <b>{k.title}</b><span>{k.text}</span>
                 </button>
               ))}
@@ -195,7 +233,47 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
           </div>
         )}
 
-        {step === 3 && poiBus && (
+        {step === 3 && where && (
+          <div>
+            <p className="q">How is it connected?</p>
+            <p className="help">At each substation we assume a new overhead <T k="line">line</T> of the usual kind for that voltage. Choose its length.</p>
+            <div className="row">
+              <label className="fld">Length (km)<input type="number" min={0.1} step={0.1} value={km} onChange={(e) => setKm(+e.target.value)} /><span className="ex">Not sure? 5 km is a common distance.</span></label>
+            </div>
+            <p className="default-link"><button className="linkbtn" onClick={() => setOwn(!own)}>{own ? "Use typical values" : "Use my own line data (for engineers)"}</button></p>
+            {own && (
+              <div className="row">
+                <label className="fld">R (Ω/km)<input type="number" step={0.001} value={rx.r} onChange={(e) => setRx({ ...rx, r: +e.target.value })} /></label>
+                <label className="fld">X (Ω/km)<input type="number" step={0.001} value={rx.x} onChange={(e) => setRx({ ...rx, x: +e.target.value })} /></label>
+                <label className="fld">B (µS/km)<input type="number" step={0.01} value={rx.b} onChange={(e) => setRx({ ...rx, b: +e.target.value })} /></label>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step === 4 && where && c && (
+          <div>
+            <p className="q">Which substations should we try?</p>
+            <p className="help">We try the strongest substations first. Each one gets the normal-running checks at normal and light load, and a <T k="scr">grid strength</T> check for plants. Then you can run the full check on the one you like.</p>
+            <div className="row">
+              <label className="fld">Lowest voltage
+                <select value={kvRange[0]} onChange={(e) => setKvRange([+e.target.value, kvRange[1]])}>
+                  <option value={0}>Any</option>{kvs.map((v) => <option key={v} value={v}>{v} kV</option>)}
+                </select></label>
+              <label className="fld">Highest voltage
+                <select value={kvRange[1]} onChange={(e) => setKvRange([kvRange[0], +e.target.value])}>
+                  <option value={1e9}>Any</option>{kvs.map((v) => <option key={v} value={v}>{v} kV</option>)}
+                </select></label>
+              <label className="fld">How many to try<input type="number" min={2} max={40} value={nCand} onChange={(e) => setNCand(Math.min(40, Math.max(2, +e.target.value)))} /><span className="ex">12 takes about 10–60 seconds, depending on the network.</span></label>
+            </div>
+            <div className="card" style={{ marginTop: 22 }}>
+              <span className="label">Summary</span>
+              <p style={{ marginTop: 8, color: "var(--ink)" }}>{name}: a {mw} MW {kinds.find((k) => k.key === type)?.title.toLowerCase()}, {km} km of line, tried at up to {nCand} substations on the {net.label}.</p>
+            </div>
+          </div>
+        )}
+
+        {step === 3 && !where && poiBus && (
           <div>
             <p className="q">How is it connected?</p>
             <p className="help">The new {isLoad ? "load" : "plant"} reaches {busName(poiBus)} ({poiBus.Vn} kV) through a new <T k="line">line</T>. Choose the kind of line and its length.</p>
@@ -219,7 +297,7 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
           </div>
         )}
 
-        {step === 4 && c && poiBus && (
+        {step === 4 && !where && c && poiBus && (
           <div>
             <p className="q">Which checks?</p>
             <p className="help">All are ticked by default. Leave them as they are unless you are in a hurry.</p>
@@ -239,8 +317,8 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
         <div className="btn-row">
           {step > 0 && <button className="btn" onClick={back}>← Back</button>}
           {step < 4 && <button className="btn btn-primary" onClick={next} disabled={!c || (step === 1 && !poi)}>Next →</button>}
-          {step === 4 && <button className="btn btn-primary" onClick={run} disabled={running || engine === "offline"}>{running ? "Starting…" : "Run the checks →"}</button>}
-          {step < 4 && step > 0 && <button className="linkbtn" onClick={() => setStep(4)}>Not sure? Use the defaults and skip ahead</button>}
+          {step === 4 && <button className="btn btn-primary" onClick={where ? runWhere : run} disabled={running || engine === "offline"}>{running ? "Starting…" : where ? "Compare the substations →" : "Run the checks →"}</button>}
+          {step < 4 && step > 0 && !where && <button className="linkbtn" onClick={() => setStep(4)}>Not sure? Use the defaults and skip ahead</button>}
         </div>
       </div>
     </section>
