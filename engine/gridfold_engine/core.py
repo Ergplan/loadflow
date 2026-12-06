@@ -9,6 +9,7 @@ the next.
 from __future__ import annotations
 
 import math
+import re
 import time
 import os
 import warnings
@@ -49,7 +50,12 @@ STOCK_CASES: dict[str, dict[str, Any]] = {
     "npcc": dict(
         label="NPCC 140-bus (PSS/E RAW + DYR)",
         main="npcc/npcc.raw", add="npcc/npcc_full.dyr"),
+    # Real network shipped with GridFold AI (gridfold_engine/cases)
+    "nz_si_peak": dict(
+        label="New Zealand South Island, peak load (Aug 2020)",
+        main="nz_si_peak_2020.raw", add=None, local=True),
 }
+LOCAL_CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases")
 
 EVENT_MODELS = ("Toggle", "Fault", "Alter")
 SYNC_GEN_MODELS = ("GENROU", "GENCLS")
@@ -99,6 +105,9 @@ def source_paths(spec: dict) -> tuple[str, str | None, str]:
         c = STOCK_CASES.get(src["key"])
         if not c:
             raise StudyError(f"Unknown stock case {src['key']!r}")
+        if c.get("local"):
+            return (os.path.join(LOCAL_CASES, c["main"]),
+                    os.path.join(LOCAL_CASES, c["add"]) if c["add"] else None, c["label"])
         main = andes.get_case(c["main"])
         add = andes.get_case(c["add"]) if c["add"] else None
         return main, add, c["label"]
@@ -179,8 +188,20 @@ def build_system(spec: dict, events: list[dict] | None = None,
     # load scaling (constant-power loads)
     k = float(spec.get("load_scale", 1.0) or 1.0)
     if ss.PQ.n and k != 1.0:
+        live = [float(u) > 0 for u in ss.PQ.u.v]
+        delta = (1.0 - k) * sum(p for p, on in zip(ss.PQ.p0.v, live) if on)
         ss.PQ.p0.v = [v * k for v in ss.PQ.p0.v]
         ss.PQ.q0.v = [v * k for v in ss.PQ.q0.v]
+        # scale the generators that are producing in proportion, so the slack does not
+        # absorb the whole change (a 40% load drop on a large grid would not solve otherwise)
+        if spec.get("scale_gen", True) and ss.PV.n:
+            gp = [float(p) if float(u) > 0 and float(p) > 0 else 0.0 for p, u in zip(ss.PV.p0.v, ss.PV.u.v)]
+            tot = sum(gp)
+            if tot > 1e-6:
+                f = max(0.0, (tot - delta) / tot)
+                pmax = list(ss.PV.pmax.v)
+                ss.PV.p0.v = [(min(p * f, pm) if pm > 0 and f > 1 else p * f) if g > 0 else p
+                              for p, g, pm in zip(ss.PV.p0.v, gp, pmax)]
 
     # element edits
     for ed in spec.get("edits", []):
@@ -384,7 +405,8 @@ def deenergise_islands(ss) -> list[str]:
         uu = list(mdl.u.v)
         n_off = 0
         for k in range(mdl.n):
-            if float(uu[k]) > 0 and any(str(mdl.params[c].v[k]) in dead_ids for c in cols):
+            if float(uu[k]) > 0 and any(len(mdl.params[c].v) == mdl.n and str(mdl.params[c].v[k]) in dead_ids
+                                        for c in cols):
                 uu[k] = 0
                 n_off += 1
         if n_off:
@@ -423,8 +445,9 @@ def add_connection(ss, c: dict):
     puid = ss.Bus.idx2uid(poi)
     vn = ss.Bus.Vn.v[puid]
     area = ss.Bus.area.v[puid] if ss.Area.n else None
-    ints = isinstance(ss.Bus.idx.v[0], (int, np.integer))
-    newbus = (max(int(i) for i in ss.Bus.idx.v) + 1) if ints else "BUS_CONN"
+    # bus numbers are usually integers, but ANDES names 3-winding transformer midpoints 'Bus_303'
+    nums = [int(i) for i in ss.Bus.idx.v if isinstance(i, (int, np.integer))]
+    newbus = (max(nums) + 1) if nums else "BUS_CONN"
     v0 = float(c.get("v_set", 1.0))
     bus_data = dict(idx=newbus, name=(c.get("name") or "New connection")[:24],
                     Vn=vn, v0=v0, a0=ss.Bus.a0.v[puid])
@@ -590,7 +613,10 @@ def describe(spec: dict) -> dict:
                 gens=gens, loads=loads, dynamic_models=dyn,
                 counts=dict(buses=ss.Bus.n, lines=ss.Line.n, gens=ss.PV.n + ss.Slack.n,
                             loads=ss.PQ.n, shunts=ss.Shunt.n),
-                has_dynamics=any(ss.models[m].n for m in SYNC_GEN_MODELS + IBR_MODELS),
+                # the network's own machine models (the new plant's inverter models don't count)
+                has_dynamics=any(ss.models[m].n for m in SYNC_GEN_MODELS) or any(
+                    any(not str(i).endswith("_conn") for i in ss.models[m].idx.v)
+                    for m in IBR_MODELS if ss.models.get(m) is not None and ss.models[m].n),
                 topology_notes=getattr(ss, "_topology_notes", []))
 
 
@@ -834,7 +860,11 @@ def pf_results(ss, spec) -> dict:
                           pg=_f(Pg[k] * mva, 2), qg=_f(Qg[k] * mva, 2),
                           pl=_f(Pl[k] * mva, 2), ql=_f(Ql[k] * mva, 2),
                           qsh=_f(Qsh[k] * mva, 2), status=st))
-        if st != "ok":
+        # midpoints ANDES adds inside 3-winding transformers (named 'I_J_K') are not real buses
+        star = bool(re.fullmatch(r"\d+_\d+_\d+", str(ss.Bus.name.v[k]).strip()))
+        if star:
+            buses[-1]["star"] = True
+        if st != "ok" and not star:
             viol.append(dict(kind="voltage", bus=_plain(ss.Bus.idx.v[k]), element=f"Bus {ss.Bus.idx.v[k]} ({ss.Bus.name.v[k]})",
                              value=_f(vk), limit=f"{lim['vmin']}–{lim['vmax']} pu",
                              severity="high" if st == "emergency" else "medium"))
@@ -965,6 +995,8 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
                     near_bus=None, hops: int = 3) -> dict:
     lim = {**DEFAULT_SPEC["limits"], **(spec.get("limits") or {})}
     ss = build_system(spec)
+    # real buses only: midpoints ANDES adds inside 3-winding transformers ('I_J_K') are left out
+    real_b = np.array([not re.fullmatch(r"\d+_\d+_\d+", str(nm).strip()) for nm in ss.Bus.name.v])
     solve_pf(ss, spec.get("pv2pq", True), spec=spec)
     if not ss.PFlow.converged:
         raise StudyError("The base case load flow does not converge, so N-1 cannot run.")
@@ -994,7 +1026,7 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
         row = dict(outage=label, kind=kind, element=_plain(elem), converged=conv)
         if conv:
             v = np.array(ss.Bus.v.v)
-            live_b = np.array(ss.Bus.u.v, dtype=float) > 0
+            live_b = (np.array(ss.Bus.u.v, dtype=float) > 0) & real_b
             P1, Q1, P2, Q2 = _line_flows(ss)
             s_ = np.maximum(np.hypot(P1, Q1), np.hypot(P2, Q2)) * mva
             ld = np.where(rat > 0, s_ / np.where(rat > 0, rat, 1) * 100, np.nan)

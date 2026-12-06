@@ -113,6 +113,32 @@ function PowerStation({ x, y, col }: { x: number; y: number; col: string }) {
   );
 }
 
+function Hydro({ x, y }: { x: number; y: number }) {
+  const water = [P(x - 1.0, y - 1.3, 12), P(x + 1.0, y - 1.3, 12), P(x + 1.0, y - 0.35, 12), P(x - 1.0, y - 0.35, 12)];
+  const top = P(x - 0.1, y - 0.3, 18), ph = P(x + 0.2, y + 0.45, 8);
+  return (
+    <g>
+      <polygon points={pts(water)} fill="#3d7fbf" opacity={0.85} stroke="#6aa6dc" strokeWidth={0.5} />
+      <Box x={x} y={y - 0.22} w={2.0} d={0.22} h={18} col="#cbc6bb" />
+      <g stroke="#59606a" strokeWidth={1.4} strokeLinecap="round">
+        <line x1={top[0] - 4} y1={top[1]} x2={ph[0] - 4} y2={ph[1]} /><line x1={top[0] + 4} y1={top[1]} x2={ph[0] + 4} y2={ph[1]} />
+      </g>
+      <Box x={x + 0.2} y={y + 0.55} w={0.9} d={0.5} h={9} col="#d8d2c6" />
+      <path d={`M${P(x + 0.9, y + 0.7)[0]},${P(x + 0.9, y + 0.7)[1]} q6,4 12,2`} stroke="#6aa6dc" strokeWidth={1.5} fill="none" />
+    </g>
+  );
+}
+
+function Hvdc({ x, y }: { x: number; y: number }) {
+  return (
+    <g>
+      <Box x={x} y={y} w={1.3} d={0.8} h={16} col="#5d6b7b" stroke="#2f3843" />
+      {[-0.35, 0, 0.35].map((d) => <Box key={d} x={x + d} y={y + 0.65} w={0.22} d={0.22} h={10} col="#c9d2dc" />)}
+      <text x={P(x, y, 16)[0]} y={P(x, y, 16)[1] - 4} textAnchor="middle" className="iso-sub">HVDC</text>
+    </g>
+  );
+}
+
 function Condenser({ x, y, col }: { x: number; y: number; col: string }) {
   return (
     <g>
@@ -290,18 +316,99 @@ function layout(ids: string[], edges: [string, string][]): Record<string, [numbe
 }
 
 // ---------------------------------------------------------------- the map
-type Asset = { kind: string; mw: number; isNew?: boolean };
+function readColors(): Record<string, string> {
+  try {
+    const css = getComputedStyle(document.documentElement);
+    const g = (n: string, d: string) => css.getPropertyValue(n).trim() || d;
+    return { power: g("--power", "#3dd68c"), data: g("--data", "#5aa9ff"), heat: g("--heat", "#ffb347"), red: g("--red", "#e0604a"),
+      line: g("--line-2", "#3a3d42"), mute: g("--mute", "#888"), ink: g("--ink", "#fff"), bg: g("--bg", "#141517"), panel: g("--panel", "#1c1d20") };
+  } catch {
+    return {};
+  }
+}
 
-export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKind, onPick, tall, bare, limits = { vmin: 0.95, vmax: 1.05 } }: IsoProps) {
-  const [colors, setColors] = useState<Record<string, string>>({});
-  useEffect(() => {
-    const read = () => {
-      const css = getComputedStyle(document.documentElement);
-      const g = (n: string, d: string) => css.getPropertyValue(n).trim() || d;
-      setColors({ power: g("--power", "#3dd68c"), data: g("--data", "#5aa9ff"), heat: g("--heat", "#ffb347"), red: g("--red", "#e0604a"),
-        line: g("--line-2", "#3a3d42"), mute: g("--mute", "#888"), ink: g("--ink", "#fff"), bg: g("--bg", "#141517"), panel: g("--panel", "#1c1d20") });
+type Asset = { kind: string; mw: number; isNew?: boolean; n?: number };
+
+/** Number of figures the 3D view would draw: substations (sites) when the case names them, else buses. */
+export function isoNodeCount(c: Case) {
+  return c.buses.some((b: any) => b.site) ? new Set(c.buses.map((b: any) => b.site || String(b.idx))).size : c.buses.length;
+}
+
+/*
+ * Real networks list every voltage level and generator terminal as its own bus.
+ * When the case says which site (substation) each bus belongs to, the 3D view
+ * draws one platform per site: transformers inside a site sit beside its
+ * platform, parallel circuits between two sites share one corridor, and the
+ * site takes the worst voltage of its buses.
+ */
+export function IsoMap(props: IsoProps) {
+  const { c, volts, highlight = [], problems = [], newBus, onPick, limits = { vmin: 0.95, vmax: 1.05 } } = props;
+  const grouped = useMemo(() => {
+    if (!c.buses.some((b: any) => b.site)) return null;
+    const nodeOf: Record<string, string> = {};
+    const nodes: Record<string, { idx: string; name: string; display: string; Vn: number; buses: string[]; inner: number; best: string; bestKv: number }> = {};
+    for (const b of c.buses as any[]) {
+      const id = String(b.idx);
+      const key = b.site ? `site:${b.site}` : id;
+      nodeOf[id] = key;
+      const n = (nodes[key] ||= { idx: key, name: b.site_name || b.display || id, display: b.site_name || b.display || id, Vn: 0, buses: [], inner: 0, best: id, bestKv: -1 });
+      n.buses.push(id);
+      if (!b.star && b.Vn > n.bestKv) { n.bestKv = b.Vn; n.best = id; }
+      if (!b.star) n.Vn = Math.max(n.Vn, b.Vn);
+    }
+    const seen: Record<string, any> = {};
+    const lines: any[] = [];
+    for (const l of c.lines) {
+      const a = nodeOf[String(l.bus1)], b = nodeOf[String(l.bus2)];
+      if (!a || !b) continue;
+      if (a === b) { if (l.trafo) nodes[a].inner += 1; continue; }
+      const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+      if (seen[k]) { seen[k].n += 1; if ((l as any).u !== 0) seen[k].u = 1; continue; }
+      seen[k] = { ...l, idx: String(l.idx) === "Line_conn" ? "Line_conn" : `corr:${k}`, bus1: a, bus2: b, n: 1, u: (l as any).u === 0 ? 0 : 1,
+        name: `${nodes[a].name} – ${nodes[b].name}` };
+      lines.push(seen[k]);
+    }
+    lines.forEach((l) => { if (l.n > 1) l.name += ` (${l.n} circuits)`; });
+    const gc: Case = {
+      ...c,
+      buses: Object.values(nodes).map((n) => ({ idx: n.idx, name: n.name, display: n.display, Vn: n.Vn, inner: n.inner } as any)),
+      lines, gens: c.gens.map((g) => ({ ...g, bus: nodeOf[String(g.bus)] ?? g.bus })),
+      loads: (c.loads || []).map((l) => ({ ...l, bus: nodeOf[String(l.bus)] ?? l.bus })),
     };
-    read();
+    return { gc, nodes, nodeOf };
+  }, [c]);
+  if (!grouped) return <IsoCore {...props} />;
+  const { gc, nodes, nodeOf } = grouped;
+  // a site's voltage is that of its bus furthest outside the band (or its lowest)
+  let gv: Record<string, number> | undefined;
+  if (volts) {
+    gv = {};
+    for (const n of Object.values(nodes)) {
+      let pick: number | undefined;
+      let worst = -1;
+      for (const id of n.buses) {
+        const v = volts[id];
+        if (v === undefined || v < 0.3) continue;      // skip de-energised buses
+        const out = v < limits.vmin ? limits.vmin - v : v > limits.vmax ? v - limits.vmax : 0;
+        if (out > worst || (out === worst && pick !== undefined && v < pick)) { worst = out; pick = v; }
+      }
+      if (pick !== undefined) gv[n.idx] = pick;
+    }
+  }
+  const map = (xs: (string | number)[]) => [...new Set(xs.map((x) => nodeOf[String(x)] ?? String(x)))];
+  return (
+    <IsoCore
+      {...props} c={gc} volts={gv} highlight={map(highlight)} problems={map(problems)}
+      newBus={newBus != null ? nodeOf[String(newBus)] ?? newBus : newBus}
+      onPick={onPick ? (id) => onPick(nodes[id]?.best ?? id) : undefined}
+    />
+  );
+}
+
+function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onPick, tall, bare, limits = { vmin: 0.95, vmax: 1.05 } }: IsoProps) {
+  const [colors, setColors] = useState<Record<string, string>>(readColors);
+  useEffect(() => {
+    const read = () => setColors(readColors());
     const mo = new MutationObserver(read);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => mo.disconnect();
@@ -320,7 +427,9 @@ export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKin
       const bus = String(g.bus);
       const model = (g as any).dyn?.model || "";
       const isNew = String(g.idx) === "PV_conn";
-      let kind = model === "REGCA1" || isNew ? "solar" : Math.abs(g.p_mw || 0) < 1 ? "condenser" : "thermal";
+      const fuel = (g as any).fuel;
+      let kind = model === "REGCA1" || isNew ? "solar" : (g.p_mw || 0) < -20 ? "hvdc" : Math.abs(g.p_mw || 0) < 1 ? "condenser"
+        : fuel === "hydro" ? "hydro" : fuel === "wind" ? "wind" : "thermal";
       if (isNew && newKind) kind = newKind === "hybrid" ? "solar" : newKind;
       (assets[bus] ||= []).push({ kind, mw: g.p_mw || 0, isNew });
       if (isNew && newKind === "hybrid") assets[bus].push({ kind: "battery", mw: 0, isNew });
@@ -333,6 +442,15 @@ export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKin
       } else loadMw[bus] = (loadMw[bus] || 0) + (l.p_mw || 0);
     }
     for (const [bus, mw] of Object.entries(loadMw)) if (mw > 0.5) (assets[bus] ||= []).push({ kind: "town", mw });
+    // one figure per kind at each substation (eight hydro units become one station with their total MW)
+    for (const bus of Object.keys(assets)) {
+      const merged: Asset[] = [];
+      for (const a of assets[bus]) {
+        const m = !a.isNew && merged.find((x) => x.kind === a.kind && !x.isNew);
+        if (m) { m.mw += a.mw; m.n = (m.n || 1) + 1; } else merged.push({ ...a, n: 1 });
+      }
+      assets[bus] = merged;
+    }
     // place each bus's assets on the side facing away from its neighbours
     const place: Record<string, [number, number][]> = {};
     for (const id of ids) {
@@ -397,7 +515,8 @@ export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKin
       return;
     }
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const n = Math.max(2, Math.round(len / 3.2));
+    if (!Number.isFinite(len)) return;
+    const n = Math.min(10, Math.max(2, Math.round(len / 3.2)));
     const tw: Pt[] = [];
     for (let k = 0; k < n; k++) {
       const t = 0.18 + (0.64 * k) / (n - 1);
@@ -448,6 +567,11 @@ export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKin
         </g>
       ),
     });
+    const inner = Math.min(3, (b as any).inner || 0);
+    for (let k = 0; k < inner; k++) {
+      const tx = x + s * 0.5 + 0.55, ty = y - s * 0.35 + k * 0.62;
+      items.push({ depth: tx + ty + 0.01, el: <g key={`in${id}-${k}`}><title>{`${(b as any).inner} transformer(s) inside ${name}`}</title><Transformer at={[tx, ty]} col={colors.heat} /></g> });
+    }
     labels.push(
       <g key={`l${id}`} className={onPick ? "iso-pick" : undefined} onClick={() => { if (!drag.current?.moved && onPick) onPick(id); }}>
         <rect x={lx - Math.max(name.length * 3.3, 38) - 6} y={ly - 12} width={Math.max(name.length * 6.6, 76) + 12} height={29} rx={3} className="iso-tag" />
@@ -460,18 +584,20 @@ export function IsoMap({ c, volts, highlight = [], problems = [], newBus, newKin
       const p0 = P(x, y, 4), p1 = P(ax, ay, 4);
       const fig = a.kind === "thermal" ? <PowerStation x={ax} y={ay} col="#d7d2c8" />
         : a.kind === "condenser" ? <Condenser x={ax} y={ay} col="#9fb0c2" />
+        : a.kind === "hydro" ? <Hydro x={ax} y={ay} />
+        : a.kind === "hvdc" ? <Hvdc x={ax} y={ay} />
         : a.kind === "solar" ? <Solar x={ax} y={ay} mw={a.mw} />
         : a.kind === "wind" ? <Wind x={ax} y={ay} n={a.mw > 60 ? 3 : 2} />
         : a.kind === "battery" ? <Battery x={ax} y={ay} />
         : a.kind === "factory" ? <Factory x={ax} y={ay} />
         : a.kind === "datacentre" ? <DataCentre x={ax} y={ay} />
         : <Town x={ax} y={ay} mw={a.mw} />;
-      const label = { thermal: "Power station", condenser: "Synchronous condenser", solar: "Solar plant", wind: "Wind farm", battery: "Battery storage", factory: "Factory", datacentre: "Data centre", town: "Load" }[a.kind] || a.kind;
+      const label = { hydro: "Hydro station", hvdc: "HVDC converter (power sent away)", thermal: "Power station", condenser: "Synchronous condenser", solar: "Solar plant", wind: "Wind farm", battery: "Battery storage", factory: "Factory", datacentre: "Data centre", town: "Load" }[a.kind] || a.kind;
       items.push({
         depth: ax + ay,
         el: (
           <g key={`a${id}-${i}`}>
-            <title>{`${a.isNew ? "New: " : ""}${label}${a.mw ? `, ${Math.abs(a.mw).toFixed(0)} MW` : ""} at ${name}`}</title>
+            <title>{`${a.isNew ? "New: " : ""}${label}${(a.n || 1) > 1 ? ` (${a.n} units)` : ""}${a.mw ? `, ${Math.abs(a.mw).toFixed(0)} MW` : ""} at ${name}`}</title>
             <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} stroke={a.isNew ? "#9b87f5" : "var(--iso-steel)"} strokeWidth={1} strokeDasharray="2 2" />
             {a.isNew && <ellipse cx={P(ax, ay)[0]} cy={P(ax, ay)[1]} rx={1.5 * U * 1.22} ry={1.5 * U * 0.7} fill="#9b87f5" opacity={0.18} />}
             {fig}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Case } from "../api";
-import { IsoMap, ISO_MAX_BUSES } from "./IsoMap";
+import { IsoMap, ISO_MAX_BUSES, isoNodeCount } from "./IsoMap";
 
 type Props = {
   c: Case;
@@ -20,7 +20,7 @@ type View = "iso" | "diagram";
 
 /** The network picture, as an isometric illustration (default for up to 250 substations) or a plain diagram. */
 export function NetworkMap(props: Props) {
-  const big = props.c.buses.length > ISO_MAX_BUSES;
+  const big = isoNodeCount(props.c) > ISO_MAX_BUSES;
   const [view, setView] = useState<View>(() => {
     try { return (localStorage.getItem("gf-mapview") as View) || "iso"; } catch { return "iso"; }
   });

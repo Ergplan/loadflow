@@ -38,8 +38,9 @@ export async function describe(spec: any): Promise<Case> {
   try {
     return await call<Case>("/describe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec }) });
   } catch (e) {
-    if (e instanceof EngineError && e.offline && spec?.source?.kind === "stock" && spec.source.key === "practice" && !spec.connection) {
-      const r = await fetch("/demo/practice-case.json");
+    const saved: Record<string, string> = { practice: "/demo/practice-case.json", nz_si_peak: "/demo/nz-si-case.json" };
+    if (e instanceof EngineError && e.offline && spec?.source?.kind === "stock" && saved[spec.source.key] && !spec.connection) {
+      const r = await fetch(saved[spec.source.key]);
       if (r.ok) return (await r.json()) as Case;
     }
     throw e;
@@ -86,4 +87,6 @@ export const DEMOS = [
   { id: "solar120", title: "120 MW solar plant at Solar Park", file: "/demo/answer-solar120.json" },
   { id: "dc40", title: "40 MW data centre at Market Square", file: "/demo/answer-dc40.json" },
   { id: "where-dc60", title: "Where should a 60 MW data centre go?", file: "/demo/answer-where-dc60.json" },
+  { id: "nz-solar200", title: "200 MW solar at Islington 220 kV (New Zealand)", file: "/demo/answer-nz-solar200.json" },
+  { id: "nz-where-dc100", title: "Where could a 100 MW data centre go in the South Island?", file: "/demo/answer-nz-where-dc100.json" },
 ];

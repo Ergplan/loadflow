@@ -137,11 +137,13 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
     }));
     return { ...c, loads };
   }, [c, peak]);
+  // red marks only limits the connection breaks: ones already broken before it are left in their voltage colour
   const problems = useMemo(() => {
     const s = new Set<string>();
-    for (const key of ["lf_peak", "lf_light"]) {
+    const before = new Set((r.raw?.lf_base?.violations || []).map((v: any) => `${v.kind}|${v.element}`));
+    for (const key of ["lf_peak"]) {
       r.raw?.[key]?.violations?.forEach((v: any) => {
-        if (v.severity === "info") return;
+        if (v.severity === "info" || before.has(`${v.kind}|${v.element}`)) return;
         if (v.bus != null) s.add(String(v.bus));
         if (v.bus1 != null) { s.add(String(v.bus1)); s.add(String(v.bus2)); }
       });
@@ -218,12 +220,12 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
           <p className="eyebrow">/ What we assumed</p>
           <div className="assume">
             <div><span>Network</span>{r.case_label}</div>
-            <div><span>Connection</span>{fmt(conn.p_mw, 1)} MW {conn.kind === "load" ? `load, ${fmt(conn.q_mvar, 1)} MVAr` : `plant, rating ${fmt(conn.s_mva, 0)} MVA`}</div>
+            <div><span>Connection</span>{fmt(conn.p_mw, 1)} MW {conn.kind === "load" ? `load, ${fmt(conn.q_mvar, 1)} MVAr` : `plant, rating ${fmt(conn.s_mva, 0)} MVA, set to hold ${pctOf(r.connection?.v_set ?? conn.v_set)} of normal voltage (as the connection point today)`}</div>
             <div><span>Line</span>{req ? `${req.km} km, ${req.lineTitle}` : "As specified"}</div>
             <div><span><T k="limits">Voltage limits</T></span>{pctOf(lim.vmin)}–{pctOf(lim.vmax)} normal, {pctOf(lim.vmin_emerg)}–{pctOf(lim.vmax_emerg)} after an outage</div>
             <div><span>Loading conditions</span>Normal load, and {pctOf(r.light_load)} of normal (light load)</div>
             <div><span><T k="fault">Fault</T></span>Three-phase short-circuit at the connection point, cleared in 0.1 s</div>
-            <div><span>Other generators</span>Run as in the network file; the <T k="slack">slack</T> generator balances the extra power</div>
+            <div><span>Other generators</span>Run as in the network file. The new plant or load is balanced by all producing generators in proportion to their output (the <T k="slack">slack</T> machine takes any rest); at light load they are scaled down with the load</div>
           </div>
           <p className="note">This is a pre-study. The formal connectivity study for CTU, Grid-India or a state utility is still done in PSS/E on the utility's latest case.</p>
         </div>

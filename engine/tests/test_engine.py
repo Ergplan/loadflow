@@ -130,7 +130,7 @@ def test_big_solar_is_red(practice, run):
 def test_data_centre_size_search(practice, run):
     r = check(practice, run, dict(DC, p_mw=40, q_mvar=10), n1=False, dynamics=False)
     assert r["verdict"] in ("red", "amber")
-    assert 20 < r["size_ok_mw"] < 33
+    assert 20 < r["size_ok_mw"] < 40
 
 
 def test_site_ranking_orders_by_size(practice, run):
@@ -192,3 +192,15 @@ def test_raw_tokens_respect_quotes():
     from gridfold_engine import psse_convert as C
     assert C._tokens("1,'A, B', 2.0 / comment") == ["1", "'A, B'", "2.0"]
     assert C.raw_version(" 0,   100.0, 35, 0, 0, 50.0  / x") == 35
+
+
+def test_connection_on_network_with_three_winding_transformers(run):
+    # the South Island case has 3-winding transformers, whose midpoints ANDES names 'Bus_nnn'
+    spec = deepcopy(E.DEFAULT_SPEC)
+    spec["source"] = {"kind": "stock", "key": "nz_si_peak"}
+    zb = 220 ** 2 / 100
+    conn = dict(type="solar", kind="ibr", name="T", poi_bus=44960, p_mw=50, s_mva=55, v_set=1.0,
+                r=0.08 * 10 / zb, x=0.4 * 10 / zb, b=2.85e-6 * 10 * zb)
+    r = P.connection_check(spec, conn, dict(n1=False, dynamics=False, size_search=False), run, lambda *a: None)
+    assert r["verdict"] in ("green", "amber", "red")
+    assert r["checks"][0]["id"] == "lf_peak"

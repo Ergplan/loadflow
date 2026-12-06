@@ -47,6 +47,14 @@ class Namer:
             return f"the generator at {self.short(self.gens[e]['bus'])}"
         return row.get("outage", "an element")
 
+    def branch(self, idx: Any) -> str:
+        """'the line from Ohau C 220 kV to Twizel 220 kV' for a line id like 'Line_99'."""
+        l = self.lines.get(str(idx))
+        if not l:
+            return f"the line {idx}"
+        kind = "transformer" if l.get("trafo") else "line"
+        return f"the {kind} from {self.short(l['bus1'])} to {self.short(l['bus2'])}"
+
     def bus(self, idx: Any) -> str:
         b = self.by.get(str(idx))
         if not b:
@@ -54,7 +62,7 @@ class Namer:
         name = b.get("display") or (b.get("name") or "").strip()
         kv = b.get("Vn")
         label = name if name and name != str(idx) else f"Bus {idx}"
-        return f"{label} ({kv:g} kV)" if kv else label
+        return f"{label} ({kv:g} kV)" if kv and " kV" not in label else label
 
     def short(self, idx: Any) -> str:
         b = self.by.get(str(idx))
@@ -102,20 +110,54 @@ def explain_loadflow(r: dict, lim: dict, namer: Namer, label: str) -> dict:
     return dict(status=status, title=f"Normal running — {label}", sentence=sentence, figures=figures)
 
 
-def new_problems(base: dict, withc: dict) -> list[dict]:
-    """Violations present with the connection that were not there without it."""
+def new_problems(base: dict, withc: dict, dv: float = 0.005, dload: float = 2.0, poi=None) -> list[dict]:
+    """Limit breaks the connection itself causes.
+
+    A violation counts when it was not there before and the connection moved that bus voltage by at
+    least `dv` pu (or that branch loading by `dload` percentage points), or when it was there before
+    and the connection made it clearly worse (4x those margins). On a real network many buses sit
+    right at a limit; a 0.001 pu nudge across 1.05 pu is not a finding."""
     if not base.get("converged") or not withc.get("converged"):
         return []
-    before = {(v["kind"], v["element"]) for v in base.get("violations", [])}
-    return [v for v in withc.get("violations", [])
-            if v["severity"] != "info" and (v["kind"], v["element"]) not in before]
+    before = {(v["kind"], v["element"]): v for v in base.get("violations", [])}
+    v0 = {str(b["idx"]): b.get("v") for b in base.get("buses", [])}
+    l0 = {(str(b.get("bus1")), str(b.get("bus2")), str(b.get("name"))): b.get("loading") for b in base.get("branches", [])}
+    out = []
+    for v in withc.get("violations", []):
+        if v["severity"] == "info":
+            continue
+        prev = before.get((v["kind"], v["element"]))
+        if v["kind"] == "voltage":
+            ref = prev["value"] if prev else v0.get(str(v.get("bus")))
+            if ref is None and poi is not None:      # the new plant's own bus: compare with the connection point before
+                ref = v0.get(str(poi))
+            if ref is None or abs(float(v["value"]) - float(ref)) >= (4 * dv if prev else dv):
+                out.append(v)
+        elif v["kind"] == "thermal":
+            name = str(v["element"]).split(" (")[0]
+            ref = prev["value"] if prev else l0.get((str(v.get("bus1")), str(v.get("bus2")), name))
+            if ref is None or float(v["value"]) - float(ref) >= (4 * dload if prev else dload):
+                out.append(v)
+        elif not prev:
+            out.append(v)
+    return out
 
 
 def explain_n1(without: dict | None, withc: dict, namer: Namer) -> dict:
     rows = withc["results"]
     prev = {r["outage"]: r for r in (without or {}).get("results", [])}
     order = {"ok": 0, "medium": 1, "high": 2, "critical": 3}
-    worse = [r for r in rows if order[r["severity"]] > order[prev.get(r["outage"], {"severity": "ok"})["severity"]]]
+    def moved(r, p):
+        """The connection changed this outage's result by more than rounding noise."""
+        if not p:
+            return True
+        dv = abs((r.get("v_min") or 0) - (p.get("v_min") or 0))
+        dl = (r.get("max_loading") or 0) - (p.get("max_loading") or 0)
+        dx = abs((r.get("v_max") or 0) - (p.get("v_max") or 0))
+        return dv >= 0.005 or dx >= 0.005 or dl >= 2.0 or r["severity"] == "critical"
+
+    worse = [r for r in rows if order[r["severity"]] > order[prev.get(r["outage"], {"severity": "ok"})["severity"]]
+             and moved(r, prev.get(r["outage"]))]
     n = len(rows)
     if not worse:
         return dict(status="ok", title="If something nearby trips (N-1)",
@@ -128,7 +170,7 @@ def explain_n1(without: dict | None, withc: dict, namer: Namer) -> dict:
     elif top.get("note") and "Islands" in str(top.get("note")):
         what = top["note"].lower()
     elif top.get("n_overloads"):
-        what = f"the line {top['max_loading_line']} would carry {top['max_loading']:.0f}% of its rating"
+        what = f"{namer.branch(top['max_loading_line'])} would carry {top['max_loading']:.0f}% of its rating"
     else:
         what = f"the voltage would drop to {pu_words(top.get('v_min'))} at {namer.bus(top.get('v_min_bus'))}"
     status = "fail" if any(r["severity"] in ("high", "critical") for r in worse) else "warn"

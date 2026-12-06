@@ -1,6 +1,8 @@
 """Functions run inside worker processes. Each call is independent (stateless)."""
 from __future__ import annotations
 
+import re
+
 from . import core as E
 
 PRACTICE_NAMES = {
@@ -18,8 +20,28 @@ def _names_for(spec: dict) -> dict:
 def describe(spec: dict) -> dict:
     d = E.describe(spec)
     names = _names_for(spec)
+    src = spec.get("source", {})
+    nz = src.get("kind") == "stock" and str(src.get("key", "")).startswith("nz_")
+    by_idx = {str(b["idx"]): b for b in d["buses"]}
+    if nz:   # the South Island fleet is hydro; units with no output are synchronous condensers
+        for g in d["gens"]:
+            if (g.get("p_mw") or 0) >= 1:
+                g["fuel"] = "hydro"
     for b in d["buses"]:
         b["display"] = names.get(str(b["idx"])) or (b["name"].strip() if b.get("name") else None)
+        if nz and b.get("name") and str(b["idx"]) != str(d.get("conn_bus")):
+            from .nz_sites import NZ_SITES, display, site_of
+            star = re.fullmatch(r"(\d+)_\d+_\d+", b["name"].strip())
+            if star:   # midpoint ANDES adds for a 3-winding transformer: belongs to its primary bus's site
+                prim = by_idx.get(star.group(1), {})
+                b["site"] = site_of(prim.get("name", ""))
+                b["site_name"] = NZ_SITES.get(b["site"], b["site"])
+                b["display"] = f"{b['site_name']} 3-winding transformer midpoint"
+                b["star"] = True
+                continue
+            b["display"] = display(b["name"], float(b["Vn"]))
+            b["site"] = site_of(b["name"])
+            b["site_name"] = NZ_SITES.get(b["site"], b["site"])
         if str(b["idx"]) == str(d.get("conn_bus")):
             b["display"] = (spec.get("connection") or {}).get("name") or "New connection"
     return d
@@ -57,6 +79,27 @@ def call(name: str, *args):
         return {"error": str(e), "kind": "study"}
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}", "kind": "internal"}
+
+
+def _watch_parent():
+    """Exit this worker if the server process dies (e.g. killed without a clean shutdown)."""
+    import os
+    import threading
+    import time
+    parent = os.getppid()
+
+    def loop():
+        while True:
+            time.sleep(5)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def init_worker():
+    """Runs once in every worker process when the pool starts it."""
+    _watch_parent()
 
 
 def warm():

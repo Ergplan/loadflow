@@ -28,9 +28,15 @@ PLANT_TYPES = {
 }
 
 
-def connection_spec(spec: dict, conn: dict, p_mw: float | None = None, load_scale: float | None = None) -> dict:
+def connection_spec(spec: dict, conn: dict, p_mw: float | None = None, load_scale: float | None = None,
+                    redispatch: bool = True) -> dict:
+    """The network with the connection added. For load flows the new plant's (or load's) power is
+    balanced by all producing generators in proportion to their output, not by the single reference
+    machine: otherwise the reference unit's own transformer is what overloads. Stability runs use
+    redispatch=False (the RMS initialisation drifts when dispatch is changed)."""
     s = deepcopy(spec)
     c = deepcopy(conn)
+    c.setdefault("redispatch", redispatch)
     if p_mw is not None:
         ratio = p_mw / c["p_mw"] if c.get("p_mw") else 1
         c["p_mw"] = p_mw
@@ -48,6 +54,15 @@ def connection_spec(spec: dict, conn: dict, p_mw: float | None = None, load_scal
 def _lf_ok(r: dict) -> bool:
     return bool(r.get("converged")) and not [v for v in r.get("violations", [])
                                              if v["severity"] in ("high", "medium")]
+
+
+def hold_voltage(conn: dict, base: dict) -> dict:
+    """An inverter plant is set to hold the voltage its connection point has today, not a flat 1.00 pu:
+    on a grid that runs at 1.03 pu a 1.00 pu set point makes the plant absorb its full reactive power."""
+    if conn.get("kind") != "ibr" or conn.get("v_set_fixed"):
+        return conn
+    v = {str(b["idx"]): b.get("v") for b in base.get("buses", [])}.get(str(conn.get("poi_bus")))
+    return {**conn, "v_set": round(float(v), 4)} if v and 0.9 <= float(v) <= 1.1 else conn
 
 
 def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress: Callable) -> dict:
@@ -75,12 +90,13 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
     tick("Checking the grid as it is today")
     base = run("run_loadflow", spec)
     raw["lf_base"] = base
+    conn = hold_voltage(conn, base)
 
     tick("Checking normal running with the new connection")
     peak = run("run_loadflow", connection_spec(spec, conn))
     raw["lf_peak"] = peak
     checks["lf_peak"] = X.explain_loadflow(peak, lim, namer, "normal load")
-    newp = X.new_problems(base, peak)
+    newp = X.new_problems(base, peak, poi=conn["poi_bus"])
     if peak.get("converged") and not newp and checks["lf_peak"]["status"] != "ok":
         checks["lf_peak"]["status"] = "ok"
         checks["lf_peak"]["sentence"] = ("These limits were already broken before the new connection, and it "
@@ -91,7 +107,7 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
     lt = run("run_loadflow", connection_spec(spec, conn, load_scale=light * spec.get("load_scale", 1.0)))
     raw["lf_light"] = lt
     checks["lf_light"] = X.explain_loadflow(lt, lim, namer, f"light load ({light * 100:.0f}%)")
-    if lt.get("converged") and not X.new_problems(base_l, lt) and checks["lf_light"]["status"] != "ok":
+    if lt.get("converged") and not X.new_problems(base_l, lt, poi=conn["poi_bus"]) and checks["lf_light"]["status"] != "ok":
         checks["lf_light"]["status"] = "ok"
         checks["lf_light"]["sentence"] = ("These limits were already broken before the new connection, and it "
                                           "does not add new problems. " + checks["lf_light"]["sentence"])
@@ -124,7 +140,7 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
     if do_dyn and peak.get("converged"):
         tick("Simulating a short-circuit at the connection point")
         try:
-            dyn = run("run_dynamics", connection_spec(spec, conn),
+            dyn = run("run_dynamics", connection_spec(spec, conn, redispatch=False),
                       [dict(type="fault", bus=conn["poi_bus"], t=1.0, duration=0.1)], 8.0)
             raw["dyn"] = dyn
             checks["dyn"] = X.explain_dynamics(dyn, namer, namer.bus(conn["poi_bus"]))
@@ -152,7 +168,7 @@ def connection_check(spec: dict, conn: dict, opts: dict, run: Callable, progress
             b = run("run_loadflow", connection_spec(spec, conn, p_mw=mid,
                                                     load_scale=light * spec.get("load_scale", 1.0)))
             ok = (a.get("converged") and b.get("converged")
-                  and not X.new_problems(base, a) and not X.new_problems(base_l, b))
+                  and not X.new_problems(base, a, poi=conn["poi_bus"]) and not X.new_problems(base_l, b, poi=conn["poi_bus"]))
             lo, hi = (mid, hi) if ok else (lo, mid)
         size_ok = round(hi if full_ok else lo, 1)
     progress(total, total, "Done")
@@ -210,13 +226,13 @@ def max_size(spec: dict, conn: dict, base_peak: dict, base_light: dict, light: f
         a = E.run_loadflow(connection_spec(spec, conn, p_mw=p))
         b = E.run_loadflow(connection_spec(spec, conn, p_mw=p, load_scale=light * spec.get("load_scale", 1.0)))
         good = bool(a.get("converged") and b.get("converged")
-                    and not X.new_problems(base_peak, a) and not X.new_problems(base_light, b))
+                    and not X.new_problems(base_peak, a, poi=conn["poi_bus"]) and not X.new_problems(base_light, b, poi=conn["poi_bus"]))
         why = None
         if not good:
             if not a.get("converged") or not b.get("converged"):
                 why = "no steady state"
             else:
-                probs = X.new_problems(base_peak, a) + X.new_problems(base_light, b)
+                probs = X.new_problems(base_peak, a, poi=conn["poi_bus"]) + X.new_problems(base_light, b, poi=conn["poi_bus"])
                 why = "voltage" if any(p_["kind"] == "voltage" for p_ in probs) else "overload"
         return good, why
 
@@ -244,9 +260,11 @@ def site_ranking(spec: dict, conn: dict, opts: dict, run: Callable, progress: Ca
     st = run("grid_strength", spec)["buses"]
     min_kv = float(opts.get("min_kv", 0))
     max_kv = float(opts.get("max_kv", 1e9))
-    cands = [b for b in case["buses"] if str(b["idx"]) in st and min_kv <= float(b["Vn"]) <= max_kv]
+    gen_bus = {str(g["bus"]) for g in case["gens"]}
+    # realistic points only: no 3-winding midpoints, no generator terminals
+    cands = [b for b in case["buses"] if str(b["idx"]) in st and min_kv <= float(b["Vn"]) <= max_kv
+             and float(b["Vn"]) >= 2 and not b.get("star") and str(b["idx"]) not in gen_bus]
     cands.sort(key=lambda b: -st[str(b["idx"])]["sk_mva"])
-    cands = cands[: int(opts.get("candidates", 12))]
     if not cands:
         raise E.StudyError("No substations match the voltage range you chose.")
     progress(1, 4, "Solving the grid as it is today")
@@ -254,12 +272,15 @@ def site_ranking(spec: dict, conn: dict, opts: dict, run: Callable, progress: Ca
     base_light = run("run_loadflow", {**spec, "load_scale": light * spec.get("load_scale", 1.0)})
     if not base_peak.get("converged"):
         raise E.StudyError("The network itself does not solve, so connection points can't be compared.")
+    live = {str(x["idx"]) for x in base_peak.get("buses", []) if (x.get("v") or 0) > 0.5}
+    cands = [b for b in cands if str(b["idx"]) in live] or cands
+    cands = cands[: int(opts.get("candidates", 12))]
     rows = []
     done = 0
     progress(2, 4, f"Trying {len(cands)} substations")
 
     def one(b):
-        c = dict(conn, poi_bus=b["idx"], **line_pu(conn["line"], float(b["Vn"]), mva))
+        c = hold_voltage(dict(conn, poi_bus=b["idx"], **line_pu(conn["line"], float(b["Vn"]), mva)), base_peak)
         r = run("max_size", spec, c, base_peak, base_light, light)
         return b, r
 

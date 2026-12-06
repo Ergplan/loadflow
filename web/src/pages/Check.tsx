@@ -74,7 +74,9 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
     setErr(null);
     describe({ source: net.source }).then((cc) => {
       setC(cc);
-      const dflt = net.source.kind === "stock" && net.source.key === "practice" ? (isLoad ? "9" : "13") : String(cc.buses[0]?.idx ?? "");
+      const dflt = net.source.kind === "stock" && net.source.key === "practice" ? (isLoad ? "9" : "13")
+        : net.source.kind === "stock" && net.source.key === "nz_si_peak" ? "44960"
+        : String([...cc.buses].sort((a, b) => b.Vn - a.Vn)[0]?.idx ?? "");
       // keep a point already chosen (e.g. pre-filled from an answer page) if it exists in this network
       setPoi((cur) => (cur && cc.buses.find((b) => String(b.idx) === cur) ? cur : dflt));
     }).catch((e) => setErr(e.message));
@@ -167,6 +169,9 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
               <button aria-pressed={net.source.kind === "stock"} onClick={() => setNet({ source: { kind: "stock", key: "practice" }, label: "Practice grid" })}>
                 <b>Practice grid</b><span>14 substations with friendly names. Good for learning.</span>
               </button>
+              <button aria-pressed={net.source.kind === "stock" && net.source.key === "nz_si_peak"} onClick={() => setNet({ source: { kind: "stock", key: "nz_si_peak" }, label: "New Zealand South Island grid" })}>
+                <b>New Zealand South Island</b><span>A real network: about 300 buses at 84 substations, peak load, August 2020 (Electricity Authority PSS/E file).</span>
+              </button>
               {net.source.kind === "case" && <button aria-pressed><b>{net.label}</b><span>Your uploaded network</span></button>}
             </div>
             <form onSubmit={onUpload} className="card" style={{ marginTop: 16 }}>
@@ -189,7 +194,7 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
             <div className="row">
               <label className="fld">Connection point
                 <select value={poi} onChange={(e) => setPoi(e.target.value)}>
-                  {[...c.buses].sort((a, b) => (b.Vn - a.Vn) || ((sk?.buses[String(b.idx)]?.sk_mva ?? 0) - (sk?.buses[String(a.idx)]?.sk_mva ?? 0))).map((b) => {
+                  {[...c.buses].filter((b: any) => !b.star).sort((a, b) => (b.Vn - a.Vn) || ((sk?.buses[String(b.idx)]?.sk_mva ?? 0) - (sk?.buses[String(a.idx)]?.sk_mva ?? 0))).map((b) => {
                     const s = sk?.buses[String(b.idx)];
                     return <option key={String(b.idx)} value={String(b.idx)}>{busName(b)} · {b.Vn} kV{s ? ` · ${strengthWord(s.sk_mva)}` : ""}</option>;
                   })}
@@ -229,7 +234,7 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
                 <label className="fld"><T k="pf">Power factor</T><input type="number" min={0.7} max={1} step={0.01} value={pf} onChange={(e) => setPf(+e.target.value)} /><span className="ex">Not sure? Keep 0.95.</span></label>
               )}
             </div>
-            {!isLoad && <p className="note">The plant is modelled with standard (WECC generic) inverter models. It holds its voltage at 100% and can supply or absorb reactive power up to a third of its rating, a common grid-code requirement.</p>}
+            {!isLoad && <p className="note">The plant is modelled with standard (WECC generic) inverter models. It holds the voltage the connection point has today and can supply or absorb reactive power up to a third of its rating, a common grid-code requirement.</p>}
           </div>
         )}
 

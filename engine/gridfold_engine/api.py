@@ -47,7 +47,8 @@ LOCK = threading.Lock()
 def pool() -> cf.ProcessPoolExecutor:
     global _pool
     if _pool is None:
-        _pool = cf.ProcessPoolExecutor(max_workers=WORKERS, mp_context=mp.get_context("spawn"))
+        _pool = cf.ProcessPoolExecutor(max_workers=WORKERS, mp_context=mp.get_context("spawn"),
+                                       initializer=W.init_worker)
     return _pool
 
 
@@ -72,6 +73,21 @@ def _startup():
             f.result(timeout=300)
         except Exception:  # noqa: BLE001
             pass
+
+
+@app.on_event("shutdown")
+def _shutdown():
+    """Stop the worker processes with the server (otherwise each restart leaves them running)."""
+    global _pool
+    if _pool is not None:
+        procs = list(getattr(_pool, "_processes", {}).values())
+        _pool.shutdown(wait=False, cancel_futures=True)
+        for p in procs:
+            try:
+                p.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        _pool = None
 
 
 @app.get("/health")

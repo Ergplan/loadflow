@@ -1,0 +1,15 @@
+import { renderToString } from "react-dom/server";
+import { IsoMap } from "./src/components/IsoMap";
+import fs from "fs";
+const d = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const r = d.result; const c = r.case;
+const volts: Record<string, number> = {};
+r.raw.lf_peak.buses.forEach((b: any) => (volts[String(b.idx)] = b.v));
+const loads = r.raw.lf_peak.buses.filter((b: any) => b.pl > 0.05).map((b: any) => ({ idx: String(b.idx) === String(c.conn_bus) && r.connection.kind === "load" ? "PQ_conn" : `PQ_${b.idx}`, bus: b.idx, p_mw: b.pl, q_mvar: b.ql }));
+(globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "#888888" });
+(globalThis as any).window = globalThis;
+(globalThis as any).document = { documentElement: {} };
+const t = Date.now();
+console.log("start");
+const html = renderToString(<IsoMap c={{ ...c, loads }} volts={volts} highlight={[r.connection.poi_bus]} newBus={c.conn_bus} newKind={r.connection.type} />);
+console.log("rendered", html.length, Date.now() - t, "ms");
