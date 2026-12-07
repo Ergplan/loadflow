@@ -8,11 +8,24 @@ import { Plot } from "../components/ui";
  */
 export type Cmd =
   | { do: "solve" } | { do: "dcpf" } | { do: "report"; bus: string } | { do: "limits" }
-  | { do: "n1"; bus?: string; hops?: number } | { do: "dcc" } | { do: "ptdf" }
+  | { do: "n1"; bus?: string; hops?: number } | { do: "dcc"; scope?: Scope } | { do: "ptdf" }
   | { do: "tlti"; from: string; to: string; by: "zones" | "areas" | "buses" } | { do: "sc" }
-  | { do: "faults"; bus?: string } | { do: "redispatch"; base: boolean } | { do: "n11" } | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
+  | { do: "faults"; bus?: string } | { do: "redispatch"; base: boolean } | { do: "n11"; scope?: Scope } | { do: "pv" } | { do: "qv"; bus?: string } | { do: "check" } | { do: "find"; q: string }
   | { do: "adjust"; what: "taps" | "shunts"; on: boolean } | { do: "scale"; pct: number } | { do: "rating"; mva: number } | { do: "open"; q: string } | { do: "save"; solved: boolean } | { do: "pin" } | { do: "compare" }
   | { do: "dyn" } | { do: "help" } | { do: "sheet"; which: string } | { do: "diagram" };
+
+/** Part of the network a screen covers: "400kv", "area 5", "zones 2,3", "area 5 220kv". */
+export type Scope = { kv_min?: number; areas?: string[]; zones?: string[] };
+function parseScope(rest: string | undefined): Scope | undefined | null {
+  if (!rest || !rest.trim()) return undefined;
+  const sc: Scope = {};
+  let t = rest.trim().toLowerCase();
+  const kv = t.match(/(?:^|\s)(?:>=?\s*)?(\d+(?:\.\d+)?)\s*kv(?:\s+and\s+(?:above|up))?\b/);
+  if (kv) { sc.kv_min = +kv[1]; t = t.replace(kv[0], " ").trim(); }
+  const ar = t.match(/^(?:in\s+)?(area|zone)s?\s+([\w,\s-]+)$/);
+  if (ar) { sc[ar[1] === "area" ? "areas" : "zones"] = ar[2].split(/[\s,]+/).filter(Boolean); t = ""; }
+  return t ? null : sc;
+}
 
 export function parseCommand(raw: string): Cmd | null {
   const s = raw.trim();
@@ -23,14 +36,14 @@ export function parseCommand(raw: string): Cmd | null {
   if ((m = s.match(/^(pout|lout|bus|report)\s+(\S+)$/i))) return { do: "report", bus: m[2] };
   if (/^(vchk|rate|limits?|check limits|violations)$/i.test(s)) return { do: "limits" };
   if ((m = s.match(/^(accc|n-?1|contingency|ac contingency)(?:\s+(?:at|near|around)?\s*(\S+)(?:\s+(\d))?)?$/i))) return { do: "n1", bus: m[2], hops: m[3] ? +m[3] : undefined };
-  if (/^(dfax|dcc|otdf|dc ?contingency|dc ?n-?1)$/i.test(s)) return { do: "dcc" };
+  if ((m = s.match(/^(dfax|dcc|otdf|dc ?contingency|dc ?n-?1)(?:\s+(.+))?$/i))) { const sc = parseScope(m[2]); if (sc !== null) return { do: "dcc", scope: sc }; }
   if (/^(ptdf|dist(ribution)?( factors)?)$/i.test(s)) return { do: "ptdf" };
   if ((m = s.match(/^(tlti|tltg|transfer|fcitc)\s+(?:(zone|area|bus)s?\s+)?(\S+)\s+(?:to\s+)?(?:(?:zone|area|bus)s?\s+)?(\S+)$/i)))
     return { do: "tlti", from: m[3], to: m[4], by: m[2]?.toLowerCase() === "area" ? "areas" : m[2]?.toLowerCase() === "bus" ? "buses" : "zones" };
   if (/^(ascc|iecs|sc|fault|short ?circuit|fault levels?)$/i.test(s)) return { do: "sc" };
   if ((m = s.match(/^(scmu|faults|unbalanced|slg|fault at|faults at)(?:\s+(\S+))?$/i))) return { do: "faults", bus: m[2] };
   if ((m = s.match(/^(redispatch|scrd|scopf|sced|dc ?opf)(\s+base)?$/i))) return { do: "redispatch", base: !!m[2] };
-  if (/^(n-?1-?1|n11|n-2|double contingency)$/i.test(s)) return { do: "n11" };
+  if ((m = s.match(/^(n-?1-?1|n11|n-2|double contingency)(?:\s+(.+))?$/i))) { const sc = parseScope(m[2]); if (sc !== null) return { do: "n11", scope: sc }; }
   if (/^(pv|pv ?curve)$/i.test(s)) return { do: "pv" };
   if ((m = s.match(/^qv(?: ?curve)?(?:\s+(?:at\s+)?(\S+))?$/i))) return { do: "qv", bus: m[1] };
   if (/^(chkd|check|data check|validate)$/i.test(s)) return { do: "check" };
@@ -55,12 +68,12 @@ export const HELP: [string, string][] = [
   ["pout 44960 · bus 44960", "Bus report"],
   ["limits · VCHK", "Voltage and loading limit check"],
   ["n1 · ACCC [bus] [hops]", "AC N-1, whole network or around a bus"],
-  ["dcc · DFAX", "DC contingency screening (LODF)"],
+  ["dcc · DFAX [400kv | area 5]", "DC contingency screening (LODF), whole network or a part"],
   ["ptdf", "Distribution factors of the most loaded branches"],
   ["transfer zone 5 to zone 1 · TLTI", "First-contingency transfer limit"],
   ["sc · ASCC", "Three-phase fault levels"],
   ["redispatch · redispatch base", "Least generation change that clears overloads (N-1 secure / base only)"],
-  ["n-1-1", "Every pair of branch outages (DC screen, AC check of the worst)"],
+  ["n-1-1 [400kv | area 5]", "Every pair of branch outages (DC screen, AC check of the worst)"],
   ["faults [bus] · SCMU", "SLG, LL, LLG and 3-phase faults; with a bus, its contributions"],
   ["pv · qv [bus]", "PV curve · QV curve"],
   ["check · CHKD", "Data check"],

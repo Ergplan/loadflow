@@ -24,6 +24,7 @@ from copy import deepcopy
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -48,6 +49,7 @@ app = FastAPI(title="GridFold engine", version=VERSION)
 if not TOKEN:
     print("[gridfold] WARNING: ENGINE_TOKEN is not set, so anyone who can reach this port can run studies.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(GZipMiddleware, minimum_size=4096)     # national cases: MB-sized results over the tunnel
 
 _pool: cf.ProcessPoolExecutor | None = None
 JOBS: dict[str, dict] = {}
@@ -168,21 +170,76 @@ async def strength(req: SpecReq):
         raise HTTPException(400, str(e)) from e
 
 
+NET_EXT = (".raw", ".rawx", ".xlsx", ".json", ".m")
+
+
+def _unpack(fname: str, data: bytes, limit: int) -> tuple[str, bytes, str | None, bytes]:
+    """A .zip (one network file, and optionally a .dyr) or a .gz is opened in memory; nothing is
+    extracted to disk. Returns (network name, bytes, dyr name, dyr bytes)."""
+    low = fname.lower()
+    if low.endswith(".gz"):
+        import gzip
+        import io
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
+            out = g.read(limit + 1)
+        if len(out) > limit:
+            raise HTTPException(413, f"The unpacked file is over {MAX_UPLOAD_MB:g} MB.")
+        return fname[:-3], out, None, b""
+    if low.endswith(".zip"):
+        import io
+        import zipfile
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile as e:
+            raise HTTPException(400, "This .zip file could not be opened.") from e
+        files = [i for i in z.infolist() if not i.is_dir() and not os.path.basename(i.filename).startswith(".")
+                 and "__MACOSX" not in i.filename]
+        nets = [i for i in files if os.path.splitext(i.filename)[1].lower() in NET_EXT]
+        dyrs = [i for i in files if i.filename.lower().endswith(".dyr")]
+        if len(nets) != 1:
+            raise HTTPException(400, "The .zip must hold exactly one network file (.raw or .rawx)"
+                                     + (f"; it holds {len(nets)}." if nets else "."))
+        if len(dyrs) > 1:
+            raise HTTPException(400, "The .zip holds more than one .dyr file; keep one.")
+        pick = nets + dyrs
+        if any(i.file_size > limit for i in pick):
+            raise HTTPException(413, f"A file in the .zip is over {MAX_UPLOAD_MB:g} MB.")
+        def read(i):
+            with z.open(i) as f:
+                b = f.read(limit + 1)
+            if len(b) > limit:
+                raise HTTPException(413, f"A file in the .zip is over {MAX_UPLOAD_MB:g} MB.")
+            return b
+        return (os.path.basename(nets[0].filename), read(nets[0]),
+                os.path.basename(dyrs[0].filename) if dyrs else None, read(dyrs[0]) if dyrs else b"")
+    return fname, data, None, b""
+
+
 @app.post("/cases", dependencies=[Depends(auth)])
 async def upload(main: UploadFile = File(...), add: UploadFile | None = File(None)):
-    ext = os.path.splitext(main.filename or "")[1].lower()
+    limit = int(MAX_UPLOAD_MB * 1024 * 1024)
+    raw_name = main.filename or ""
+    if os.path.splitext(raw_name)[1].lower() not in (".zip", ".gz") + NET_EXT + (".sav",):
+        raise HTTPException(400, "The network file must be a PSS/E .raw or .rawx file (or MATPOWER .m / ANDES .xlsx), "
+                                 "or a .zip holding one.")
+    packed = await main.read(limit + 1)
+    if len(packed) > limit:
+        raise HTTPException(413, f"Files over {MAX_UPLOAD_MB:g} MB are not accepted.")
+    mname, mbytes, zdyr_name, zdyr = _unpack(raw_name, packed, limit)
+    ext = os.path.splitext(mname)[1].lower()
     if ext == ".sav":
         raise HTTPException(400, "A .sav file is PSS/E's own binary format, which only PSS/E can open. In PSS/E, save "
                                  "the case as a RAW file (File > Save, version 33, 34 or 35) and upload that.")
-    if ext not in (".raw", ".rawx", ".xlsx", ".json", ".m"):
+    if ext not in NET_EXT:
         raise HTTPException(400, "The network file must be a PSS/E .raw or .rawx file (or MATPOWER .m / ANDES .xlsx).")
-    limit = int(MAX_UPLOAD_MB * 1024 * 1024)
-    mbytes = await main.read(limit + 1)
     abytes = await add.read(limit + 1) if add is not None and add.filename else b""
-    if len(mbytes) > limit or len(abytes) > limit:
+    if len(abytes) > limit:
         raise HTTPException(413, f"Files over {MAX_UPLOAD_MB:g} MB are not accepted.")
     if add is not None and add.filename and not add.filename.lower().endswith(".dyr"):
         raise HTTPException(400, "The dynamic data file must be a PSS/E .dyr file.")
+    add_name = add.filename if abytes else None
+    if not abytes and zdyr:
+        abytes, add_name = zdyr, zdyr_name
     cid = hashlib.sha256(mbytes + b"|" + abytes).hexdigest()[:16]
     folder = os.path.join(E.CASE_DIR, cid)
     os.makedirs(folder, exist_ok=True)
@@ -196,16 +253,17 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
         notes = []
         if ext in (".raw", ".rawx"):
             src = os.path.join(folder, "case" + ext)
-            if ext == ".rawx" or C.raw_version(mbytes[:400].decode("latin-1", "replace")) == 35:
+            ver = C.raw_version(mbytes[:4000].decode("latin-1", "replace"))
+            if ext == ".rawx" or (ver or 0) >= 34:
                 os.replace(src, os.path.join(folder, "original" + ext))
                 try:
                     notes += C.convert_file(os.path.join(folder, "original" + ext), os.path.join(folder, "case.raw"))
                 except Exception as e:  # noqa: BLE001
                     shutil.rmtree(folder, ignore_errors=True)
-                    raise HTTPException(400, f"Could not read this PSS/E version 35 file: {e}") from e
+                    raise HTTPException(400, f"Could not read this PSS/E version {ver or 35} file: {e}") from e
                 ext = ".raw"
             notes += E.sanitize_raw(os.path.join(folder, "case.raw"))
-        name = main.filename + (f" + {add.filename}" if abytes else "")
+        name = mname + (f" + {add_name}" if abytes else "")
         json.dump(dict(main="case" + ext, add="case.dyr" if abytes else None, name=name,
                        import_notes=notes, uploaded=time.time()), open(meta_path, "w"))
     meta = json.load(open(meta_path))
@@ -236,6 +294,18 @@ def _clamp(p: dict) -> dict:
     for k in ("buses", "branches", "events"):
         if isinstance(p.get(k), list):
             p[k] = p[k][:2000]
+    if "scope" in p:
+        sc = p["scope"] if isinstance(p["scope"], dict) else {}
+        clean: dict = {}
+        try:
+            if sc.get("kv_min") is not None:
+                clean["kv_min"] = min(max(float(sc["kv_min"]), 0.0), 1200.0)
+        except (TypeError, ValueError):
+            pass
+        for k in ("areas", "zones", "buses"):
+            if isinstance(sc.get(k), list):
+                clean[k] = [str(x)[:24] for x in sc[k][:500]]
+        p["scope"] = clean or None
     return p
 
 
@@ -261,13 +331,13 @@ class JobReq(BaseModel):
 STUDY_FUNCS = {
     "dcpf": ("dc_loadflow", ("DC load flow", [])),
     "ptdf": ("distribution", ("Distribution factors", [("branches", None)])),
-    "dcc": ("dc_contingency", ("DC contingency screening", [])),
+    "dcc": ("dc_contingency", ("DC contingency screening", [("scope", None)])),
     "tlti": ("transfer_limit", ("Transfer limit", [("source", {}), ("sink", {}), ("contingencies", True)])),
     "pv": ("pv_curve", ("PV curve", [("step", 0.05), ("max_scale", 3.0), ("monitor", None)])),
     "qv": ("qv_curve", ("QV curve", [("bus", None), ("v_hi", 1.10), ("v_lo", 0.70), ("step", 0.02)])),
     "check": ("data_checks", ("Checking the data", [])),
-    "redispatch": ("redispatch", ("Security-constrained redispatch", [("contingencies", True), ("costs", None), ("fixed", None)])),
-    "n11": ("n_1_1", ("N-1-1 screening", [("top", 60), ("verify_ac", 8)])),
+    "redispatch": ("redispatch", ("Security-constrained redispatch", [("contingencies", True), ("costs", None), ("fixed", None), ("scope", None)])),
+    "n11": ("n_1_1", ("N-1-1 screening", [("top", 60), ("verify_ac", 8), ("scope", None)])),
     "raw": ("export_raw", ("Saving the case as RAW", [("with_solution", True)])),
     "faults": ("run_faults", ("Fault study", [("buses", None), ("types", None), ("c", 1.1), ("detail_bus", None)])),
 }

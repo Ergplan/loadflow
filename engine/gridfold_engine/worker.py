@@ -87,9 +87,9 @@ def distribution(spec, branches=None):
     return L.distribution(spec, branches)
 
 
-def dc_contingency(spec):
+def dc_contingency(spec, scope=None):
     from . import linear as L
-    return L.dc_contingency(spec)
+    return L.dc_contingency(spec, scope=scope)
 
 
 def transfer_limit(spec, source, sink, contingencies=True):
@@ -117,14 +117,14 @@ def export_raw(spec, with_solution=True):
     return R.export_raw(spec, with_solution)
 
 
-def redispatch(spec, contingencies=True, costs=None, fixed=None):
+def redispatch(spec, contingencies=True, costs=None, fixed=None, scope=None):
     from . import opf as O
-    return O.redispatch(spec, contingencies, costs, fixed)
+    return O.redispatch(spec, contingencies, costs, fixed, scope=scope)
 
 
-def n_1_1(spec, top=60, verify_ac=8):
+def n_1_1(spec, top=60, verify_ac=8, scope=None):
     from . import opf as O
-    return O.n_1_1(spec, top, verify_ac)
+    return O.n_1_1(spec, top, verify_ac, scope=scope)
 
 
 def data_checks(spec):

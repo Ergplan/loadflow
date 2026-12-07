@@ -64,9 +64,16 @@ export async function strength(spec: any): Promise<Strength> {
 export const networkTables = (spec: any) =>
   call<import("./components/SingleLine").Tables>("/network", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec }) });
 
-export const uploadCase = (main: File, add?: File | null) => {
+/** A network file over 3 MB is gzipped in the browser first (the site passes at most 4.5 MB). */
+async function packed(f: File): Promise<File> {
+  if (f.size < 3 * 1024 * 1024 || !/\.(raw|rawx|m|json)$/i.test(f.name) || typeof CompressionStream === "undefined") return f;
+  const blob = await new Response(f.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  return new File([blob], f.name + ".gz", { type: "application/gzip" });
+}
+
+export const uploadCase = async (main: File, add?: File | null) => {
   const fd = new FormData();
-  fd.append("main", main);
+  fd.append("main", await packed(main));
   if (add) fd.append("add", add);
   return call<{ id: string; case: Case; import_notes: string[] }>("/cases", { method: "POST", body: fd });
 };

@@ -1,6 +1,7 @@
 // Forwards /api/engine/* to the GridFold engine on the Mac mini, adding the engine token.
 // The engine's address comes from ENGINE_URL, or from the address the engine registered
 // itself (see register.ts) when it runs behind a tunnel whose address can change.
+import { gzipSync } from "node:zlib";
 import { list } from "@vercel/blob";
 
 let cached: { url: string; at: number } | null = null;
@@ -47,10 +48,13 @@ async function handle(request: Request): Promise<Response> {
     if (request.method !== "GET" && request.method !== "HEAD") init.body = await request.arrayBuffer();
     const r = await fetch(base + path, { ...init, signal: AbortSignal.timeout(55_000) });
     const body = await r.arrayBuffer();
-    return new Response(body, {
-      status: r.status,
-      headers: { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" },
-    });
+    const out: Record<string, string> = { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" };
+    // national cases give results of several MB; compressed they stay well inside the function's 4.5 MB limit
+    if (body.byteLength > 256 * 1024 && /\bgzip\b/.test(request.headers.get("accept-encoding") || "")) {
+      const z = gzipSync(Buffer.from(body));
+      return new Response(z, { status: r.status, headers: { ...out, "content-encoding": "gzip", vary: "accept-encoding" } });
+    }
+    return new Response(body, { status: r.status, headers: out });
   } catch {
     cached = null;
     return Response.json(

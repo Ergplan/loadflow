@@ -50,3 +50,35 @@ def test_agent_limits(monkeypatch):
     assert api._ai_allowed("b") is None
     assert "today" in api._ai_allowed("c")
     api._ai_log.clear()
+
+
+def _zip(files: dict) -> bytes:
+    import io
+    import zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, d in files.items():
+            z.writestr(n, d)
+    return b.getvalue()
+
+
+def test_zip_and_gzip_uploads_are_opened_in_memory():
+    import gzip
+    name, data, dname, dyr = api._unpack("case.zip", _zip({"x/NR case.raw": b"RAW", "x/m.dyr": b"DYR", "__MACOSX/._a.raw": b"?"}), 1000)
+    assert (name, data, dname, dyr) == ("NR case.raw", b"RAW", "m.dyr", b"DYR")
+    assert api._unpack("a.raw.gz", gzip.compress(b"RAW"), 1000)[:2] == ("a.raw", b"RAW")
+    with pytest.raises(HTTPException) as e:
+        api._unpack("two.zip", _zip({"a.raw": b"1", "b.raw": b"2"}), 1000)
+    assert e.value.status_code == 400
+    with pytest.raises(HTTPException) as e:                  # a zip bomb stops at the size limit
+        api._unpack("big.zip", _zip({"a.raw": b"0" * 5000}), 1000)
+    assert e.value.status_code == 413
+    with pytest.raises(HTTPException) as e:
+        api._unpack("big.raw.gz", gzip.compress(b"0" * 5000), 1000)
+    assert e.value.status_code == 413
+
+
+def test_scope_is_cleaned():
+    p = api._clamp({"scope": {"kv_min": "400", "areas": list(range(900)), "evil": "/etc"}})
+    assert p["scope"]["kv_min"] == 400.0 and len(p["scope"]["areas"]) == 500 and "evil" not in p["scope"]
+    assert api._clamp({"scope": "x"})["scope"] is None

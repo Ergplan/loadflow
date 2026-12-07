@@ -1001,7 +1001,11 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     gstep: dict = {}
     gdir: dict = {}
     grev: dict = {}
-    quiet = 0                            # passes in a row in which no set point moved by 0.2 mpu
+    quiet = 0                            # passes in a row in which no set point moved more than `still`
+    # national cases have hundreds of plants sitting on a reactive limit that creep by fractions of a
+    # mV for many passes; settle there once no set point moves by 1 mpu for three passes in a row
+    big_case = ss.Bus.n > AC_SCREEN_BUSES
+    still, n_quiet, min_pass = (1e-3, 3, 10) if big_case else (2e-4, 5, 20)
     for n_pass in range(max_outer):
         biggest = 0.0
         q = np.array(pv.q.v, dtype=float)
@@ -1062,8 +1066,8 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
                 for k in ks:
                     v0[k] = nv
                 moved = True
-        quiet = quiet + 1 if biggest < 2e-4 else 0
-        if not moved or (n_pass > 20 and quiet >= 5):
+        quiet = quiet + 1 if biggest < still else 0
+        if not moved or (n_pass > min_pass and quiet >= n_quiet):
             break                               # settled, or plants only creep by fractions of a mV
         # continue Newton from the last solution: only the set points moved
         if not (_damped_newton(ss, max_iter=30, init=False) and not _collapsed(ss)):
@@ -1415,8 +1419,11 @@ def near_buses(ss, bus, hops: int) -> set[str]:
     return seen
 
 
+AC_SCREEN_BUSES = 2000      # above this, AC N-1 runs the outages a DC screen ranks worst
+
+
 def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 240.0,
-                    near_bus=None, hops: int = 3) -> dict:
+                    near_bus=None, hops: int = 3, n_screen: int = 20) -> dict:
     lim = {**DEFAULT_SPEC["limits"], **(spec.get("limits") or {})}
     ss = build_system(spec)
     # real buses only: midpoints ANDES adds inside 3-winding transformers ('I_J_K') are left out
@@ -1483,8 +1490,19 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
     # outage retried from a clean start before it is reported.
     outages = []
     near = near_buses(ss, near_bus, hops) if near_bus is not None else None
+    screened = None
+    big = None
+    if near is None and ss.Bus.n > AC_SCREEN_BUSES:
+        # national cases: a DC screen of every branch outage picks the ones worth an AC solve,
+        # as a contingency list built from distribution factors would in PSS/E
+        from . import linear
+        dcc = linear.dc_contingency({**spec, "limits": lim}, top=10 ** 9)
+        screened = [r["outage"] for r in dcc["results"] if not r.get("islanding")][:n_screen]
+        keep_lines = set(screened)
     for k in range(ss.Line.n):
         if near is not None and not (str(ss.Line.bus1.v[k]) in near or str(ss.Line.bus2.v[k]) in near):
+            continue
+        if screened is not None and str(ss.Line.idx.v[k]) not in keep_lines:
             continue
         if str(ss.Line.idx.v[k]) == "Line_conn":
             continue  # losing the new radial connection only disconnects the new plant/load
@@ -1492,8 +1510,12 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
             outages.append(("Line", ss.Line.idx.v[k],
                             f"{ss.Line.name.v[k]} ({ss.Line.bus1.v[k]}–{ss.Line.bus2.v[k]})", "line"))
     if include_gens:
+        if screened is not None:     # the largest units only
+            big = set(sorted(range(ss.PV.n), key=lambda k: -float(ss.PV.p0.v[k]) * float(ss.PV.u.v[k]))[:max(n_screen // 4, 5)])
         for k in range(ss.PV.n):
             if near is not None and str(ss.PV.bus.v[k]) not in near:
+                continue
+            if big is not None and k not in big:
                 continue
             if str(ss.PV.idx.v[k]) == "PV_conn":
                 continue
@@ -1545,7 +1567,8 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
                 continue
         cur = holder["ss"]
         p_saved = _trip(cur, model, idx)
-        solve_pf(cur, spec.get("pv2pq", True), spec=spec, warm=True)
+        # national cases: 30 voltage/reactive passes from the base solution (within ~1 mpu of a full settle)
+        solve_pf(cur, spec.get("pv2pq", True), spec=spec, warm=True, max_outer=30 if nb > AC_SCREEN_BUSES else 150)
         if not cur.PFlow.converged:
             _restore(cur, model, idx, p_saved)
             cur = build_system(spec)
@@ -1566,8 +1589,13 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
     results.sort(key=lambda r: (order[r["severity"]], -(r.get("max_loading") or 0),
                                 r.get("v_min") or 0))
     counts = {s: sum(1 for r in results if r["severity"] == s) for s in order}
-    return dict(base=base["summary"], results=results, counts=counts, skipped=skipped,
-                rated=bool(np.any(rat > 0)))
+    out = dict(base=base["summary"], results=results, counts=counts, skipped=skipped,
+               rated=bool(np.any(rat > 0)))
+    if screened is not None:
+        out["screen"] = (f"This case has {ss.Bus.n:,} buses, so the {len(screened)} branch outages that a DC screen of all "
+                         f"{dcc['total']:,} ranks worst, and the {len(big or [])} largest units, were solved with AC. "
+                         f"Name a bus ('n-1 near <bus>') to study one part of the network in full.")
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -1798,9 +1826,10 @@ def _ybus(ss, include_shunts: bool = False):
     """Positive-sequence bus admittance matrix from the same branch model ANDES
     uses in the load flow. For short circuits (IEC 60909) line charging and
     shunts are left out (include_shunts=False)."""
+    import scipy.sparse as sp
     nb = ss.Bus.n
     pos = {str(b): k for k, b in enumerate(ss.Bus.idx.v)}
-    Y = np.zeros((nb, nb), dtype=complex)
+    rows, cols, vals = [], [], []
     L = ss.Line
     for k in range(L.n):
         if not L.u.v[k]:
@@ -1809,15 +1838,16 @@ def _ybus(ss, include_shunts: bool = False):
         ys = complex(L.ghk.v[k], L.bhk.v[k])               # series admittance (ANDES sign convention)
         ysh = complex(L.gh.v[k], L.bh.v[k]) if include_shunts else 0
         it, it2, phi = L.itap.v[k], L.itap2.v[k], L.phi.v[k]
-        Y[i, i] += it2 * (ys + ysh)
-        Y[j, j] += ys + ysh
-        Y[i, j] += -it * ys * np.exp(1j * phi)
-        Y[j, i] += -it * ys * np.exp(-1j * phi)
+        rows += [i, j, i, j]
+        cols += [i, j, j, i]
+        vals += [it2 * (ys + ysh), ys + ysh, -it * ys * np.exp(1j * phi), -it * ys * np.exp(-1j * phi)]
     if include_shunts:
         for k in range(ss.Shunt.n):
             if ss.Shunt.u.v[k]:
-                Y[pos[str(ss.Shunt.bus.v[k])], pos[str(ss.Shunt.bus.v[k])]] += complex(ss.Shunt.g.v[k], ss.Shunt.b.v[k])
-    return Y, pos
+                b = pos[str(ss.Shunt.bus.v[k])]
+                rows.append(b); cols.append(b); vals.append(complex(ss.Shunt.g.v[k], ss.Shunt.b.v[k]))
+    Y = sp.csc_matrix((vals, (rows, cols)), shape=(nb, nb), dtype=complex)   # duplicates are summed
+    return Y.tolil(), pos
 
 
 def grid_strength(spec: dict, buses: list | None = None, c_max: float = 1.1) -> dict:
@@ -1854,23 +1884,42 @@ def grid_strength(spec: dict, buses: list | None = None, c_max: float = 1.1) -> 
                 x = 0.25 * mva / sn
                 assumed.append(gid)
             Y[pos[str(mdl.bus.v[k])], pos[str(mdl.bus.v[k])]] += 1 / complex(0, x)
-    live = [k for k in range(ss.Bus.n) if float(ss.Bus.u.v[k]) > 0 and abs(Y[k, k]) > 1e-9]
-    Yl = Y[np.ix_(live, live)]
+    import scipy.sparse.linalg as spla
+    Y = Y.tocsc()
+    diag = Y.diagonal()
+    live = [k for k in range(ss.Bus.n) if float(ss.Bus.u.v[k]) > 0 and abs(diag[k]) > 1e-9]
+    Yl = Y[live][:, live].tocsc()
     try:
-        Z = np.linalg.inv(Yl)
-    except np.linalg.LinAlgError as e:
+        lu = spla.splu(Yl)
+    except RuntimeError as e:
         raise StudyError("Could not compute short-circuit levels: part of the network has no source.") from e
     want = None if not buses else {str(b) for b in buses}
+    sel = [n for n, k in enumerate(live) if want is None or str(ss.Bus.idx.v[k]) in want]
+    capped = 0
+    if want is None and len(sel) > 1500:
+        # national cases: the 1500 buses at the highest voltages (the transmission grid)
+        sel.sort(key=lambda n: -float(ss.Bus.Vn.v[live[n]]))
+        capped, sel = len(sel) - 1500, sel[:1500]
+    zdiag = {}
+    for s0 in range(0, len(sel), 256):
+        part = sel[s0:s0 + 256]
+        rhs = np.zeros((len(live), len(part)), dtype=complex)
+        rhs[part, np.arange(len(part))] = 1.0
+        zc = lu.solve(rhs)
+        for c, n in enumerate(part):
+            zdiag[n] = zc[n, c]
     out = {}
-    for n, k in enumerate(live):
+    for n in sel:
+        k = live[n]
         bid = str(ss.Bus.idx.v[k])
-        if want is not None and bid not in want:
+        z = zdiag[n]
+        if not np.isfinite(z) or abs(z) > 1e5:
             continue
-        z = Z[n, n]
         sk = c_max * mva / abs(z)
         vn = float(ss.Bus.Vn.v[k])
         out[bid] = dict(bus=_plain(ss.Bus.idx.v[k]), sk_mva=_f(sk, 1),
                         ik_ka=_f(sk / (math.sqrt(3) * vn), 2) if vn > 0 else None,
                         x_r=_f(z.imag / z.real, 1) if abs(z.real) > 1e-9 else None, kv=_f(vn, 1))
-    return dict(buses=out, c=c_max, assumed_machines=assumed,
-                method="IEC 60909 equivalent voltage source, maximum case (c = 1.1), no correction factors")
+    return dict(buses=out, c=c_max, assumed_machines=assumed, not_computed=capped,
+                method="IEC 60909 equivalent voltage source, maximum case (c = 1.1), no correction factors"
+                + (f"; {capped} lower-voltage buses not computed (name the buses to include them)" if capped else ""))

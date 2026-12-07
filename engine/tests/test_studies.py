@@ -78,3 +78,19 @@ def test_flat_start_falls_back_and_says_so():
     assert max(abs(va[str(b["idx"])] - b["v"]) for b in r["buses"]) < 1e-6
     c = E.run_contingency({**nz, "solver": {"flat_start": True}}, True, 60, "44960", 1)
     assert c["results"]                                  # other studies get the same fallback
+
+
+def test_factors_by_column_and_row_match_the_full_matrices():
+    """Large networks use factor columns/rows from one factorisation; they must equal the full matrices."""
+    import numpy as np
+    from gridfold_engine import linear as L
+    net = L._Net({"source": {"kind": "stock", "key": "nz_si_peak"}})
+    H = net.ptdf()
+    rows = [0, 5, len(net.br) - 1]
+    assert np.allclose(net.ptdf_rows(rows), H[rows], atol=1e-10)
+    Lm = net.lodf(H)
+    ks = np.arange(len(net.br))
+    got = np.hstack([c for _, c in net.lodf_batches(ks, batch=37)])
+    assert np.allclose(np.nan_to_num(got, nan=9), np.nan_to_num(Lm, nan=9), atol=1e-8)
+    l, k, v, island = net.lodf_sparse(0.0)
+    assert np.allclose(v, Lm[l, k]) and (island == np.isnan(Lm).any(axis=0)).all()

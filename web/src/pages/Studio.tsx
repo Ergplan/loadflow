@@ -129,6 +129,7 @@ export function Studio({ engine }: { engine: EngineState }) {
     const r = await job("contingency", { include_gens: true, ...(near || {}) }, "N-1 scan");
     if (!r) return;
     setN1(r); setView("n1");
+    if (r.screen) say(r.screen);
     say(`N-1 done: ${r.results.length} outages · ${r.counts.critical} without solution · ${r.counts.high} with violations · ${r.counts.medium} marginal · ${r.counts.ok} secure.`);
   }
   async function runSc() {
@@ -243,13 +244,13 @@ export function Studio({ engine }: { engine: EngineState }) {
       case "report": { const id = resolveBus(c.bus); if (id) { setSel(id); setView("report"); } break; }
       case "limits": setView("report"); break;
       case "n1": { const near = c.bus ? resolveBus(c.bus) : null; if (c.bus && !near) break; await runN1(near ? { near_bus: near, hops: c.hops || 3 } : undefined); break; }
-      case "dcc": await study("dcc"); break;
+      case "dcc": await study("dcc", c.scope ? { scope: c.scope } : {}); break;
       case "ptdf": await study("ptdf"); break;
       case "tlti": { const by = c.by; setTlti({ by, from: c.from, to: c.to }); const conv = (x: string) => by === "buses" ? x.split(",") : x.split(",").map((y) => (isNaN(+y) ? y : +y)); await study("tlti", { source: { [by]: conv(c.from) }, sink: { [by]: conv(c.to) } }); break; }
       case "sc": await runSc(); break;
       case "faults": { const id = c.bus ? resolveBus(c.bus) : null; if (c.bus && !id) break; await study("faults", id ? { detail_bus: id } : {}); break; }
       case "redispatch": await study("redispatch", { contingencies: !c.base }); break;
-      case "n11": await study("n11"); break;
+      case "n11": await study("n11", c.scope ? { scope: c.scope } : {}); break;
       case "pv": await study("pv"); break;
       case "qv": { const id = c.bus ? resolveBus(c.bus) : sel; if (id) await study("qv", { bus: id }); else say("Select a bus or type 'qv <bus>'."); break; }
       case "check": await study("check"); break;
@@ -351,7 +352,7 @@ export function Studio({ engine }: { engine: EngineState }) {
       </div>
       {showOpen && (
         <form className="st-panel" onSubmit={onUpload}>
-          <label>Network (.raw v32–35, .rawx)<input type="file" name="main" accept=".raw,.rawx,.m,.xlsx,.json" /></label>
+          <label>Network (.raw v32–35, .rawx, or a .zip holding one)<input type="file" name="main" accept=".raw,.rawx,.zip,.m,.xlsx,.json" /></label>
           <label>Dynamic data (.dyr, optional)<input type="file" name="add" accept=".dyr" /></label>
           <button className="go">Open</button>
           <span className="note">A .sav must first be saved as RAW in PSS/E.</span>

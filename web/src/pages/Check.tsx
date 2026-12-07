@@ -177,7 +177,7 @@ export function Check({ route, engine }: { route: Route; engine: EngineState }) 
             <form onSubmit={onUpload} className="card" style={{ marginTop: 16 }}>
               <h4>Upload a real network</h4>
               <div className="row">
-                <label className="fld">Network file (.raw or .rawx)<input type="file" name="main" accept=".raw,.rawx,.m,.xlsx,.json" /><span className="ex">PSS/E version 32 to 35. Have a .sav? Save it as RAW in PSS/E first.</span></label>
+                <label className="fld">Network file (.raw or .rawx)<input type="file" name="main" accept=".raw,.rawx,.zip,.m,.xlsx,.json" /><span className="ex">PSS/E version 32 to 35, or a .zip holding it. Have a .sav? Save it as RAW in PSS/E first.</span></label>
                 <label className="fld">Dynamic data (.dyr, optional)<input type="file" name="add" accept=".dyr" /><span className="ex">Needed only for the stability check.</span></label>
               </div>
               <div className="btn-row"><button className="btn" disabled={uploading}>{uploading ? "Reading the file…" : "Upload and use this network"}</button></div>

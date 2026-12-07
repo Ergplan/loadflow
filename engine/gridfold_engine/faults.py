@@ -211,7 +211,18 @@ class Networks:
         return self.lu[s].solve(e)
 
     def zdiag(self, s, buses):
-        return {f: self.zcol(s, f)[f] for f in buses}
+        if s not in self.lu:
+            self.lu[s] = spla.splu(self.Y[s])
+        out = {}
+        buses = list(buses)
+        for s0 in range(0, len(buses), 256):
+            part = buses[s0:s0 + 256]
+            rhs = np.zeros((len(self.ids), len(part)), dtype=complex)
+            rhs[part, np.arange(len(part))] = 1.0
+            z = self.lu[s].solve(rhs)
+            for c, f in enumerate(part):
+                out[f] = z[f, c]
+        return out
 
 
 def _seq_currents(kind, z1, z2, z0, c):
@@ -242,8 +253,11 @@ def run_faults(spec: dict, buses: list | None = None, types: list | None = None,
     cand = [k for k, b in enumerate(net.ids) if net.live[k] and not net.star[k] and (want is None or b in want)]
     if want and not cand:
         raise E.StudyError("None of those buses is energised in this case.")
+    capped = 0
     if len(cand) > 1500:
-        cand = cand[:1500]
+        # national cases: the 1500 buses at the highest voltages, unless buses are named
+        cand.sort(key=lambda k: -net.vn[k])
+        capped, cand = len(cand) - 1500, cand[:1500]
     z = {s: net.zdiag(s, cand) for s in (1, 2, 0)}
     rows = []
     for f in cand:
@@ -279,7 +293,8 @@ def run_faults(spec: dict, buses: list | None = None, types: list | None = None,
     if detail_bus is not None:
         out["detail"] = _detail(ss, net, str(detail_bus), types, c, top_branches)
     worst = rows[0] if rows else None
-    log = [f"Fault study ({', '.join(TYPE_NAME[t] for t in types)}) at {len(rows)} bus(es); c = {c:g}."]
+    log = [f"Fault study ({', '.join(TYPE_NAME[t] for t in types)}) at {len(rows)} bus(es); c = {c:g}."
+           + (f" The case has {capped} more energised buses at lower voltages: name buses to study them." if capped else "")]
     if worst and "slg" in types and "3ph" in types:
         hi = max(rows, key=lambda r: (r["slg"]["i_pu"] / r["3ph"]["i_pu"]) if r["3ph"]["i_pu"] else 0)
         if hi["3ph"]["i_pu"] and hi["slg"]["i_pu"] > hi["3ph"]["i_pu"]:

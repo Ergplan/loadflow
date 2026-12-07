@@ -117,6 +117,8 @@ def data_checks(spec: dict) -> dict:
             add("warn", "branch", w, f"Large charging B = {b['b']:g} pu")
         if b["u"] and not (b["rate_a"] or 0):
             add("info", "rating", w, "No Rate A: overloads can't be checked")
+        elif b["u"] and (b["rate_a"] or 0) < 2:
+            add("warn", "rating", w, f"Rate A of {b['rate_a']:g} MVA looks like a placeholder: every study will show this branch overloaded")
         if b["trafo"] and b["tap"] and not 0.8 <= b["tap"] <= 1.2:
             add("warn", "transformer", w, f"Off-nominal ratio {b['tap']:g} pu outside 0.8–1.2")
     for m in t["machines"]:
