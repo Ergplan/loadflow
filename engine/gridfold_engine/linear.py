@@ -244,7 +244,7 @@ def dc_loadflow(spec: dict, compare_ac: bool = True) -> dict:
     ac = None
     if compare_ac:
         try:
-            r = E.run_loadflow(spec)
+            r = E.run_loadflow(E.case_start(spec))
             if r.get("converged"):
                 ac = {str(b["idx"]): b["p1"] for b in r["branches"]}
         except E.StudyError:
@@ -351,6 +351,7 @@ def dc_contingency(spec: dict, top: int = 200, scope: dict | None = None) -> dic
                             max_loading=E._f(col[w], 1) if rated.any() else None, worst_branch=net.br_idx[w],
                             worst_name=net.br_name[net.br_idx[w]],
                             n_over=int(len(over)), max_new=E._f(col[over[0]], 1) if len(over) else None,
+                            new_name=net.br_name[net.br_idx[int(over[0])]] if len(over) else None,
                             overloads=[dict(branch=net.br_idx[i], name=net.br_name[net.br_idx[i]], loading=E._f(col[i], 1),
                                             flow=E._f(post[i, c], 1), base=E._f(fl[i], 1)) for i in over[:8]]))
     # outages that cause new overloads first (worst first), then the rest by their worst loading

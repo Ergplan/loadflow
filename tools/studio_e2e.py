@@ -38,7 +38,7 @@ class Run:
     def cmd(self):
         return self.pg.locator(".st-cmd input").first
 
-    async def idle(self, limit=240):
+    async def idle(self, limit=600):
         for _ in range(limit * 4):
             await self.pg.wait_for_timeout(250)
             if await self.pg.locator(".st-status .spin").count() == 0 and await self.cmd.is_enabled():
@@ -88,7 +88,7 @@ class Run:
         await self.pg.locator(".st-tree button", has_text=label).first.click()
 
 
-async def main(url, out, nz=True):
+async def main(url, out, nz=True, big=None, only_big=False):
     out.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
         b = await p.chromium.launch()
@@ -205,6 +205,31 @@ async def main(url, out, nz=True):
             await r.step("NZ QV 44960", lambda: T("qv 44960"))
             await r.step("NZ data check", lambda: T("check"))
 
+        # ---------------- a national case (a .zip or .raw kept outside the repository)
+        if big:
+            async def upload_big():
+                await pg.get_by_role("button", name="Open…").click()
+                await pg.locator("input[name=main]").set_input_files(str(big))
+                await pg.locator("form.st-panel button.go").click()
+                await pg.wait_for_timeout(5000)
+            await r.step("big: upload", upload_big, expect="Read as PSS/E|buses")
+            await r.step("big: solve", lambda: T("solve"), expect="Solved")
+            await r.step("big: find a bus", lambda: T("find DADRI"))
+            await r.step("big: buses sheet", lambda: T("sheet buses"))
+            await r.step("big: diagram", lambda: T("diagram"))
+            await r.step("big: limits", lambda: T("limits"))
+            await r.step("big: DC load flow", lambda: T("dcpf"), expect="DC load flow")
+            await r.step("big: DC contingency 400 kV", lambda: T("dcc 400kv"), expect="DC contingency")
+            await r.step("big: transfer UP to Delhi", lambda: T("transfer area 1005 to area 1004"), expect="Transfer limit")
+            await r.step("big: short circuit", lambda: T("sc"), expect="Fault levels")
+            await r.step("big: N-1-1 400 kV", lambda: T("n-1-1 400kv"), expect="N-1-1")
+            await r.step("big: redispatch", lambda: T("redispatch"), expect="Redispatch")
+            await r.step("big: data check", lambda: T("check"), expect="Data check")
+            await r.step("big: AC N-1 (DC-screened)", lambda: T("n1"), expect="DC screen")
+            if only_big:
+                await b.close()
+                return finish(r, out)
+
         # ---------------- upload a v35 RAW
         async def upload():
             await pg.get_by_role("button", name="Open…").click()
@@ -226,7 +251,10 @@ async def main(url, out, nz=True):
         await pg.set_viewport_size({"width": 1100, "height": 800})
         await r.step("narrow window", lambda: T("diagram"))
         await b.close()
+    return finish(r, out)
 
+
+def finish(r, out):
     bad = [s for s in r.steps if not s["ok"]]
     rep = dict(steps=r.steps, page_errors=r.page_errors, console_errors=r.console, http_errors=r.http, failed=len(bad))
     (out / "report.json").write_text(json.dumps(rep, indent=1))
@@ -244,5 +272,7 @@ if __name__ == "__main__":
     ap.add_argument("--url", default="http://localhost:5173")
     ap.add_argument("--out", default="/tmp/e2e")
     ap.add_argument("--no-nz", action="store_true")
+    ap.add_argument("--big", help="a national case (.zip or .raw) to upload and run every study on")
+    ap.add_argument("--only-big", action="store_true", help="with --big: skip the other cases")
     a = ap.parse_args()
-    asyncio.run(main(a.url.rstrip("/"), pathlib.Path(a.out), not a.no_nz))
+    asyncio.run(main(a.url.rstrip("/"), pathlib.Path(a.out), not a.no_nz, a.big, a.only_big))

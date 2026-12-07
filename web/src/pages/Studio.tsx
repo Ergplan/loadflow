@@ -747,17 +747,18 @@ function N1View({ n1, run, onSel, t }: { n1: any; run: () => void; onSel: (id: s
   return (
     <div className="sheet">
       <div className="sheet-tools">
+        {n1.screen && <span className="note">{n1.screen}<br /></span>}
         <span className="note">{n1.results.length} outages · <b className="bad">{n1.counts.critical}</b> no solution · <b className="bad">{n1.counts.high}</b> violations · <b className="warn">{n1.counts.medium}</b> marginal · {n1.counts.ok} secure. Click a row to see the bus with the lowest voltage on the diagram.</span>
       </div>
       <div className="sheet-wrap">
         <table>
-          <thead><tr><th>Severity</th><th>Outage</th><th>Min V (pu)</th><th>at bus</th><th>Max loading %</th><th>on</th><th>ΔV vs base</th><th>Note</th></tr></thead>
+          <thead><tr><th>Severity</th><th>Outage</th><th>Min V (pu)</th><th>at bus</th><th title="The worst overload this outage causes; without one, the worst loading anywhere">Max loading %</th><th>on</th><th>ΔV vs base</th><th>Note</th></tr></thead>
           <tbody>
             {n1.results.map((r: any, i: number) => (
               <tr key={i} onClick={() => r.v_min_bus != null && onSel(String(r.v_min_bus))}>
                 <td className={r.severity === "high" || r.severity === "critical" ? "bad" : r.severity === "medium" ? "warn" : ""}>{r.severity}</td>
                 <td>{r.outage}</td><td className="num">{fmt(r.v_min, 4)}</td><td>{r.v_min_bus} {name(r.v_min_bus)}</td>
-                <td className="num">{fmt(r.max_loading, 0)}</td><td>{r.max_loading_line || ""}</td><td className="num">{fmt(r.max_dv, 4)}</td><td>{r.note || ""}</td>
+                <td className="num">{fmt(r.new_loading ?? r.max_loading, 0)}</td><td>{(r.new_loading != null ? r.new_loading_line : r.max_loading_line) || ""}</td><td className="num">{fmt(r.max_dv, 4)}</td><td>{r.note || ""}</td>
               </tr>
             ))}
           </tbody>

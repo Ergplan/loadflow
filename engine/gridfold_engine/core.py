@@ -234,8 +234,8 @@ def build_system(spec: dict, events: list[dict] | None = None,
     # voltages, as PSS/E's ACCC starts from the base solution
     if (spec.get("solver") or {}).get("flat_start") and spec.get("_flat_ok"):
         ss._case_va = (list(ss.Bus.v0.v), list(ss.Bus.a0.v))      # to fall back to if the flat start fails
-        ss.Bus.v0.v = [1.0] * ss.Bus.n
-        ss.Bus.a0.v = [0.0] * ss.Bus.n
+        _set(ss.Bus.v0, [1.0] * ss.Bus.n)
+        _set(ss.Bus.a0, [0.0] * ss.Bus.n)
 
     conn = spec.get("connection")
     if conn and conn.get("enabled"):
@@ -789,6 +789,15 @@ def _setup_regulation(ss, spec):
     ss._n_remote = n_remote
 
 
+def _set(param, values):
+    """Set a parameter's values: in place once ANDES has set the system up (it keeps references
+    to the arrays), as a plain list before that."""
+    if isinstance(param.v, np.ndarray):
+        param.v[:] = np.asarray(values, dtype=float)
+    else:
+        param.v = [float(x) for x in values]
+
+
 def _flat_trial(ss, spec):
     """Try the flat start on a separate copy of the system, so a diverging attempt
     (which can leave loads switched to constant impedance) does not touch `ss`.
@@ -803,11 +812,12 @@ def _flat_trial(ss, spec):
     ss._dc_start = True
     ss._topology_notes = list(getattr(ss, "_topology_notes", [])) + ["Flat start: voltages 1 pu, angles from a DC load flow."]
     if trial.PFlow.converged:
-        ss.Bus.v0.v = [float(x) for x in trial.Bus.v.v]
-        ss.Bus.a0.v = [float(x) for x in trial.Bus.a.v]
+        _set(ss.Bus.v0, trial.Bus.v.v)
+        _set(ss.Bus.a0, trial.Bus.a.v)
     else:
         ss._flat_failed = int(trial.PFlow.niter or 0)
-        ss.Bus.v0.v, ss.Bus.a0.v = case_va
+        _set(ss.Bus.v0, case_va[0])
+        _set(ss.Bus.a0, case_va[1])
 
 
 def _dc_angles(ss, spec):
@@ -826,8 +836,8 @@ def _dc_angles(ss, spec):
         j = pos.get(str(b))
         if j is not None:
             a0[k] = float(th[j])
-    ss.Bus.a0.v = a0
-    ss.Bus.v0.v = [1.0] * ss.Bus.n
+    _set(ss.Bus.a0, a0)
+    _set(ss.Bus.v0, [1.0] * ss.Bus.n)
 
 
 def _damped_newton(ss, max_iter: int = 80, dv_max: float = 0.1, da_max: float = 0.35, init: bool = True) -> bool:
@@ -1225,15 +1235,25 @@ def _shunt_p(ss, v):
     return p
 
 
+def case_start(spec: dict) -> dict:
+    """The spec for a check solve inside another study: from the case voltages, never a flat start."""
+    return {**spec, "solver": {**(spec.get("solver") or {}), "flat_start": False}}
+
+
 def run_loadflow(spec: dict) -> dict:
     t0 = time.time()
-    spec = {**spec, "_flat_ok": True}
-    ss = build_system(spec)
     sol = spec.get("solver") or {}
+    # the system itself is always built from the case voltages; a flat start is tried on a separate
+    # copy, and only its solution (if it converges) is carried over (a system built flat behaves
+    # differently afterwards, even with the case voltages put back)
+    ss = build_system({**spec, "solver": {**sol, "flat_start": False}})
     if sol.get("tol"):
         ss.PFlow.config.tol = float(sol["tol"])
     if sol.get("max_iter"):
         ss.PFlow.config.max_iter = int(sol["max_iter"])
+    if sol.get("flat_start"):
+        ss._case_va = (list(ss.Bus.v0.v), list(ss.Bus.a0.v))
+        _flat_trial(ss, spec)
     var_limits = bool(sol.get("var_limits", spec.get("pv2pq", True)))
     ok = solve_pf(ss, var_limits, spec=spec)
     flat_failed = getattr(ss, "_flat_failed", None)
@@ -1478,6 +1498,9 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
                 n_o = int(np.nansum(over))
                 row.update(max_loading=_f(ld[j], 1), max_loading_line=str(ss.Line.name.v[j]),
                            n_overloads=n_o)
+                if n_o:      # the worst overload this outage causes (the case's own overloads aside)
+                    jn = int(np.nanargmax(np.where(over, ld, -1)))
+                    row.update(new_loading=_f(ld[jn], 1), new_loading_line=str(ss.Line.name.v[jn]))
             row["n_voltage_viol"] = n_v
             row["severity"] = "high" if (n_o or n_v) else ("medium" if normal.any() else "ok")
         else:

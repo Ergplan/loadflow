@@ -98,7 +98,7 @@ export function StudyView({ kind, r, bus, onBus, onApply }: { kind: string; r: a
   if (kind === "dcc") return (
     <div className="sheet"><Log />
       <Tbl rows={r.results.map((x: any) => ({ ...x, over: (x.overloads || []).map((o: any) => `${o.name || o.branch} ${o.loading}%`).join(", "), isl: x.islanding ? "splits network" : "" }))}
-        cols={[["name", "Outage"], ["max_loading", "Worst % Rate A", 0], ["worst_name", "on"], ["n_over", "Overloads"], ["over", "Overloaded branches"], ["isl", "Note"]]} hot="max_loading" />
+        cols={[["name", "Outage"], ["max_new", "Worst new % Rate A", 0], ["new_name", "on"], ["n_over", "New overloads"], ["over", "Overloaded branches"], ["max_loading", "Worst % (any)", 0], ["isl", "Note"]]} hot="max_new" />
     </div>);
   if (kind === "ptdf") return (
     <div className="sheet" style={{ overflow: "auto" }}>
@@ -150,7 +150,7 @@ export function StudyView({ kind, r, bus, onBus, onApply }: { kind: string; r: a
   if (kind === "n11") return (
     <div className="sheet"><Log />
       <Tbl rows={r.pairs.map((p: any) => ({ ...p, ac: p.ac_converged === false ? "no AC solution" : p.ac_worst != null ? `${p.ac_worst}%` : "" }))}
-        cols={[["name", "Outage pair"], ["worst_branch", "Worst branch"], ["loading", "DC % Rate A", 0], ["n_over", "Overloads"], ["ac", "AC check"]]} hot="loading" />
+        cols={[["name", "Outage pair"], ["worst_branch", "Worst branch"], ["loading", "DC % Rate A", 0], ["n_over", "Overloads"], ["ac", "AC % (same branch)"]]} hot="loading" />
     </div>);
   if (kind === "compare") return (
     <div className="sheet"><Log />

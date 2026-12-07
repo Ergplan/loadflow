@@ -64,4 +64,8 @@ A `spec` is `{"source": {"kind": "stock", "key": "practice"}}` or `{"source": {"
 cd ~/apps/loadflow/engine && .venv/bin/pip install pytest && .venv/bin/python -m pytest -q
 ```
 
-About a minute. The New Zealand golden cases run only when you point at the cleaned EA RAW files: `--nz=/path/to/folder`. The version 35 converter is tested on two PowSyBl sample cases in `tests/data` (MPL-2.0).
+About a minute. The New Zealand golden cases run only when you point at the cleaned EA RAW files: `--nz=/path/to/folder`. The version 35 converter is tested on two PowSyBl sample cases in `tests/data` (MPL-2.0); the version 34 reader on a small synthetic case (`tests/data/tiny_v34.raw`) checked against pandapower.
+
+### National cases
+
+The Grid-India NR base case (v34, 13,417 buses) was the test case for large networks: it converts, solves in 10–20 s and every study runs on it (`python3 tools/studio_e2e.py --big <case.zip>` drives them all in the Studio). Such cases are uploaded through the Studio and stay in `~/gridfold-data/cases`; never copy planning data into this repository. One engine worker needs about 1 GB on these cases, up to 3 GB during a redispatch; with `GRIDFOLD_WORKERS=2` an 8 GB Mac mini is enough.

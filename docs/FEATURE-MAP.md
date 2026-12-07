@@ -8,7 +8,8 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 
 | PSS/E function | GridFold AI | Library | Status |
 |---|---|---|---|
-| Read RAW v30–35, .rawx | Upload in Studio; v35 and .rawx converted to v33 first | ANDES, own converter (`psse_convert.py`) | done |
+| Read RAW v30–35, .rawx | Upload in Studio (a .raw, a .rawx, or a .zip holding one with an optional .dyr); v34, v35 and .rawx converted to v33 first. The conversion lists every assumption: two-terminal and VSC HVDC held at their schedules as load/injection equivalents, shunt FACTS as voltage-controlling units, zero-impedance lines (below THRSHZ) merged as PSS/E does, switching devices as low-impedance branches, NOMV contradicting the bus kV (CW = CZ = 1) set to the bus kV. Line-end shunts (line reactors) are restored after ANDES reads the case | ANDES, own converter (`psse_convert.py`) | done (multi-terminal HVDC, GNE and induction machines left out and reported) |
+| National cases (13,000+ buses) | The Grid-India NR base case (v34, 13,417 buses) solves in about 10–20 s; the studies below scale to it (see "Large cases") | own | done |
 | Read .sav / .snp | Not readable outside PSS/E. `tools/psse_export.py` turns them into RAW/DYR on a PSS/E machine | psspy (on the user's PSS/E) | partial (untested script) |
 | Full Newton-Raphson (FNSL) | `solve` / ▶ Solve, with tolerance, iteration limit, flat start, var limits | ANDES PFlow | done |
 | Remote voltage regulation, Q limits | Outer loop on PV set points, units at one bus pooled | own (`core.solve_pf`) | done |
@@ -20,7 +21,7 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Bus report (POUT), limit check (VCHK, RATE) | `pout <bus>`, `limits`, Reports view | own | done |
 | Area and zone totals | Reports → summary | own | done |
 | Case compare | `pin` then `compare`: voltage and flow changes, losses | own (client side) | done |
-| Data checks (CHKD-style) | `check`: small impedances, bad ratings, isolated buses, odd set points | own (`studies.data_checks`) | done |
+| Data checks (CHKD-style) | `check`: small impedances, missing or placeholder ratings, isolated buses, odd set points | own (`studies.data_checks`) | done |
 | Save the edited case back to RAW | Save RAW / `save`: the original RAW is the template and only changed fields are rewritten (edits, load scaling, and optionally the solution and adjusted taps/shunts); checked by re-reading the file | own (`raw_export.py`) | done (v32/v33; three-winding edits not yet written) |
 | Bus split / join, tap a line | — | — | planned |
 | Cross-check of results | OpenLoadFlow used in tests to confirm the converter | pypowsybl | done (tests only) |
@@ -35,6 +36,19 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Transfer limit (TLTG / TLTI style, FCITC) | `transfer zone 5 to zone 1` or the panel; base and first-contingency limits | numpy / scipy | done (DC) |
 | Multi-level contingency (N-1-1) | `n-1-1`: every pair of outages (branches; three-winding transformers trip whole) screened with multi-outage distribution factors, new overloads only, worst pairs checked with AC load flows | numpy (`opf.n_1_1`) | done |
 | Security-constrained redispatch | `redispatch` (N-1 secure) / `redispatch base`: fewest MW moved, or least cost with prices; overloads generation cannot clear are listed; AC check; result can be applied to the case | scipy `linprog` (HiGHS) (`opf.redispatch`) | done (DC; outage constraints per branch) |
+
+### Large cases
+
+Above 3,000 branches the DC studies never form a full PTDF or LODF matrix: factors come column by column (or row by row) from one sparse factorisation, in batches. On such cases:
+
+- the DC model spreads the case's AC losses over the loads instead of sending them all to the swing bus;
+- `dcc` and `n-1-1` count only overloads that are new, or at least 5 points worse than the base case;
+- `n-1-1` and `redispatch` default to the two highest voltage levels; `dcc 400kv`, `dcc area 1005`, `n-1-1 400kv` set the scope;
+- transfer limits ignore branches with a distribution factor below 3%;
+- AC N-1 (`n1`) solves the 20 outages a DC screen ranks worst and the 5 largest units; `n1 <bus>` studies one part in full;
+- short circuit and fault studies cover the 1,500 highest-voltage buses unless buses are named.
+
+Timings on the NR case (one engine worker): load flow 10–20 s, DC contingency of all 22,643 branches 30 s, N-1-1 at 400 kV and above 100 s (40 s DC screen, three AC checks), redispatch 55 s, AC N-1 of 25 outages 4 min.
 
 ## Faults
 

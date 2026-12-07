@@ -26,13 +26,19 @@ Ask a plain question, such as "Can a 30 MW solar plant connect at this substatio
 
 The Studio works like a PSS/E session in the browser: open a case, solve, look at the spreadsheet, the single-line diagram and the reports, then run contingency, balanced and unbalanced fault, PV/QV, transfer-limit and dynamics studies, step taps and switch shunts in the load flow, and save the edited case back to RAW, from the menus or by typing a command (`help` lists them). With an API key on the engine, a typed request in plain English starts an agent that runs the studies itself. `docs/FEATURE-MAP.md` maps the PSS/E functions to what is built, the library behind each, and what is planned.
 
+## Large cases and confidential data
+
+National base cases (the Grid-India NR case of 13,417 buses has been tested) open through the Studio's Open dialog: upload the .zip as received. The case stays on the engine (in `~/gridfold-data/cases` on the Mac mini, under an id derived from the file) and is never committed to this repository; planning data from Grid-India, CTU or a utility must not be added to Git. On such cases the studies scope themselves and say how (see "Large cases" in `docs/FEATURE-MAP.md`).
+
+The public site passes requests of at most 4.5 MB: the browser gzips network files over 3 MB before upload, and the engine and the site's proxy gzip large results.
+
 ## When the engine is offline
 
 The site still works: example answers and the practice grid come from saved results in `web/public/demo/`, and the header shows "Engine off".
 
 ## Honest limits
 
-This is a pre-study tool. Formal connectivity studies for CTU, Grid-India or a state utility are still done in PSS/E. The engine reads PSS/E RAW v32–34 directly, and v35 .raw/.rawx by converting them to v33 on upload (switching devices become low-impedance branches; HVDC, FACTS, GNE and induction machines are left out and listed in the import notes). It cannot read .sav: save the case as RAW in PSS/E first (see `tools/psse_export.py`). It also reads DYR. GENSAL and GGOV1 are approximated (converted to GENROU and TGOV1), and PSS2A is skipped. The RMS stability results are for screening.
+This is a pre-study tool. Formal connectivity studies for CTU, Grid-India or a state utility are still done in PSS/E. The engine reads PSS/E RAW v32–33 directly, and v34, v35 and .rawx by converting them to v33 on upload (a .zip holding the file is accepted). The conversion merges zero-impedance lines as PSS/E does, turns switching devices into low-impedance branches, and holds two-terminal and VSC HVDC links at their schedules and shunt FACTS devices as voltage-controlling units; multi-terminal HVDC, GNE devices and induction machines are left out. Every assumption is listed in the import notes. It cannot read .sav: save the case as RAW in PSS/E first (see `tools/psse_export.py`). It also reads DYR. GENSAL and GGOV1 are approximated (converted to GENROU and TGOV1), and PSS2A is skipped. The RMS stability results are for screening.
 
 Unbalanced faults need zero-sequence data, which RAW files do not carry. Unless it is entered in the Studio, lines are taken as X0 = 3 X1, transformers between two buses of 66 kV and above as YNyn, other transformers as YNd grounded on the higher-voltage side, and machines on high-voltage buses as including a grounded step-up; every assumption is listed with the results, so treat single-line-to-ground figures as indicative until real sequence data is in. Grid strength is the IEC 60909 maximum short-circuit level (c = 1.1, no correction factors), with machines at their subtransient reactance; where a network has no machine data a 0.25 pu default is used and flagged. The "where to connect" ranking runs normal-running load flows and the SCR rule at each substation, not N-1 or stability: run the full check on the substation you choose.
 

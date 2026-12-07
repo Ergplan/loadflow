@@ -9,3 +9,9 @@ __pycache__/
 .vercel/
 .DS_Store
 *.tsbuildinfo
+# planning cases (Grid-India, CTU, utilities) stay on the engine, never in Git
+*.sav
+*.snp
+/data/
+/private_cases/
+**/NR*Basecase*

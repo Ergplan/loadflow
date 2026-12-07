@@ -227,7 +227,7 @@ def redispatch(spec: dict, contingencies: bool = True, costs: dict | None = None
                     for u, d in zip(units, dP, strict=True) if abs(d) > 0.05 and u["model"] == "PV"]
     if verify_ac:
         s2 = {**spec, "edits": list(spec.get("edits") or []) + out["edits"]}
-        ac = E.run_loadflow(s2)
+        ac = E.run_loadflow(E.case_start(s2))
         over = [b for b in ac.get("branches", []) if (b.get("loading") or 0) > 100]
         out["ac"] = dict(converged=ac["converged"], losses=ac["summary"]["p_loss"] if ac["converged"] else None,
                          overloads=len(over), worst=max((b.get("loading") or 0 for b in ac.get("branches", [])), default=None))
@@ -359,27 +359,34 @@ def n_1_1(spec: dict, top: int = 60, verify_ac: int = 8, max_pairs: int = 400_00
                     b = bs[j]
                     pairs.append(dict(first=[net.br_idx[R[x]] for x in els[a]], second=[net.br_idx[R[x]] for x in els[b]],
                                       name=f"{names[a]}  +  {names[b]}", worst_branch=net.br_name[net.br_idx[R[w]]],
+                                      worst_idx=net.br_idx[R[w]],
                                       loading=E._f(ld[w, j] * 100, 1), n_over=int(len(ls))))
     pairs.sort(key=lambda p: -p["loading"])
     out = dict(kind="n11", elements=ne, pairs_checked=checked, islanding_pairs=islanding, new_problem_pairs=len(pairs),
                pairs=pairs[:top], truncated=checked > max_pairs, scope=scope_text(scope))
     acs = []
-    for p in pairs[:verify_ac]:
+    for p in pairs[:min(verify_ac, 3) if net.large else verify_ac]:
         edits = list(spec.get("edits") or []) + [dict(model="Line", idx=i, param="u", value=0) for i in p["first"] + p["second"]]
-        r = E.run_loadflow({**spec, "edits": edits})
+        r = E.run_loadflow(E.case_start({**spec, "edits": edits}))
         over = [b for b in r.get("branches", []) if (b.get("loading") or 0) > 100]
+        # the AC loading of the branch the DC screen flagged (the case may have unrelated overloads)
+        flagged = next((b.get("loading") for b in r.get("branches", []) if str(b.get("idx")) == str(p["worst_idx"])), None)
         acs.append(dict(name=p["name"], converged=r["converged"],
-                        worst=max((b.get("loading") or 0 for b in r.get("branches", [])), default=None) if r["converged"] else None,
+                        worst=flagged if r["converged"] else None, branch=p["worst_branch"],
                         overloads=len(over), v_min=r["summary"]["v_min"] if r["converged"] else None))
         p["ac_worst"] = acs[-1]["worst"]
         p["ac_converged"] = r["converged"]
     out["ac"] = acs
+    if net.large and verify_ac > 3:
+        out["ac_note"] = "AC checks limited to the worst 3 pairs on a case this size."
     out["log"] = [f"N-1-1: {checked:,} pairs of outages screened ({ne} outage elements: branches, and three-winding "
                   f"transformers as one; {scope_text(scope)}) with the DC model in {time.time() - t0:.1f} s"
                   + (" (stopped at the pair limit)" if out["truncated"] else "") + ".",
                   f"{len(pairs)} pair(s) overload a branch beyond anything a single outage does; "
                   f"{islanding} pair(s) disconnect part of the network (radial supplies) and are not screened.",
                   (f"AC check of the worst {len(acs)}: " + "; ".join(
-                      f"{a['name']}: " + (f"{a['worst']}% worst loading" if a["converged"] else "no AC solution")
+                      f"{a['name']}: " + (f"{a['branch']} at {a['worst']}% in AC" if a["converged"] else "no AC solution")
                       for a in acs[:3]) + ("…" if len(acs) > 3 else "")) if acs else "No pair needs an AC check."]
+    if out.get("ac_note"):
+        out["log"].append(out["ac_note"])
     return out
