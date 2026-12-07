@@ -179,7 +179,10 @@ def test_v35_converts_and_matches_stored_solution(tmp_path, fname):
     out = tmp_path / "case.raw"
     notes = C.convert_file(os.path.join(HERE, "data", fname), str(out))
     assert "converted to version 33" in notes[0]
-    assert any("HVDC" in n for n in notes)            # the test case has HVDC records, which are reported
+    assert any("HVDC" in n for n in notes)            # HVDC records are converted or reported
+    # the test file's HVDC and FACTS data were added without re-solving it, so the stored
+    # voltages are the case without them: compare against a conversion without equivalents
+    C.convert_file(os.path.join(HERE, "data", fname), str(out), use_equivalents=False)
     spec = deepcopy(E.DEFAULT_SPEC)
     spec["source"] = {"kind": "upload", "main": str(out), "name": fname}
     ss = E.build_system(spec)
@@ -226,3 +229,20 @@ def test_solver_options_flat_start_same_answer(practice):
     va = {x["idx"]: x["v"] for x in a["buses"]}
     assert all(abs(x["v"] - va[x["idx"]]) < 1e-3 for x in b["buses"])
     assert any("flat start" in line for line in b["log"])
+
+
+# ---------------------------------------------------------------- PSS/E version 34
+def test_v34_zero_impedance_merge_and_line_reactors(tmp_path):
+    """A small v34 case: '@!' header lines, system-wide data, v34 generator and switched shunt
+    layouts, a bus coupler below THRSHZ and line-end reactors. The answer is checked against
+    pandapower's solution of the same network (bus 3 merged into bus 2)."""
+    from gridfold_engine import psse_convert as C
+    out = tmp_path / "case.raw"
+    notes = C.convert_file(os.path.join(HERE, "data", "tiny_v34.raw"), str(out))
+    assert "PSS/E version 34" in notes[0]
+    assert any("zero-impedance" in n and "merged" in n for n in notes)
+    r = E.run_loadflow({"source": {"kind": "upload", "main": str(out), "name": "tiny_v34.raw"}})
+    assert r["converged"]
+    v = {b["idx"]: b["v"] for b in r["buses"]}
+    assert 3 not in v                                   # merged into bus 2
+    assert v[2] == pytest.approx(1.01407, abs=2e-4)     # pandapower: 1.01407 (without the reactors: higher)

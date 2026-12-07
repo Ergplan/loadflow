@@ -241,7 +241,8 @@ def build_system(spec: dict, events: list[dict] | None = None,
     if conn and conn.get("enabled"):
         add_connection(ss, conn)
 
-    tnotes = (fix_three_winding_taps(ss, main) + fix_two_winding_windv2(ss, main)) if str(main).lower().endswith(".raw") else []
+    tnotes = (fix_three_winding_taps(ss, main) + fix_two_winding_windv2(ss, main) + fix_line_shunts(ss, main)) \
+        if str(main).lower().endswith(".raw") else []
     ss._topology_notes = tnotes + fixed_q_units_to_loads(ss) + deenergise_islands(ss)
 
     for i, ev in enumerate(events or []):
@@ -340,6 +341,52 @@ def fix_three_winding_taps(ss, raw_path: str) -> list[str]:
     ss.Line.tap.v = taps
     return notes + [f"Corrected the turns ratio of {fixed} three-winding transformer winding(s) "
             "(RAW winding code CW=2/3 with a winding nominal voltage different from the bus kV)."]
+
+
+def fix_line_shunts(ss, raw_path: str) -> list[str]:
+    """ANDES 2.0 reads no line-end shunts (GI, BI, GJ, BJ) from RAW branch records, so
+    line reactors on long EHV lines go missing and voltages rise. Put them back."""
+    try:
+        with open(raw_path, "r", encoding="latin-1") as f:
+            lines = f.read().split("\n")
+        head = lines[0].split("/")[0].split(",")
+        rev = int(float(head[2])) if len(head) > 2 else 33
+        a = next(i for i, l in enumerate(lines) if "END OF GENERATOR DATA" in l.upper())
+        b = next(i for i, l in enumerate(lines) if "END OF BRANCH DATA" in l.upper())
+    except (OSError, StopIteration, ValueError):
+        return []
+    if rev >= 34:
+        return []                      # converted to version 33 before this point
+    by_pair: dict = {}
+    for j in range(ss.Line.n):
+        by_pair.setdefault((str(ss.Line.bus1.v[j]), str(ss.Line.bus2.v[j])), []).append(j)
+    used: dict = {}
+    g1, b1, g2, b2 = (list(getattr(ss.Line, p).v) for p in ("g1", "b1", "g2", "b2"))
+    n = 0
+    mva = float(ss.config.mva)
+    for l in lines[a + 1:b]:
+        t = l.split("/")[0].split(",")
+        if len(t) < 13:
+            continue
+        try:
+            I, J = str(int(float(t[0]))), str(abs(int(float(t[1]))))
+            gi, bi, gj, bj = (float(t[k]) for k in (9, 10, 11, 12))
+        except ValueError:
+            continue
+        key = (I, J)
+        k = used.get(key, 0)
+        used[key] = k + 1
+        c = by_pair.get(key, [])
+        if k >= len(c) or not (gi or bi or gj or bj):
+            continue
+        j = c[k]
+        g1[j], b1[j], g2[j], b2[j] = gi, bi, gj, bj
+        n += 1
+    if not n:
+        return []
+    ss.Line.g1.v, ss.Line.b1.v, ss.Line.g2.v, ss.Line.b2.v = g1, b1, g2, b2
+    del mva
+    return [f"Added the line-end shunts (line reactors) of {n} branch(es), which the reader leaves out."]
 
 
 def fix_two_winding_windv2(ss, raw_path: str) -> list[str]:
@@ -783,6 +830,124 @@ def _dc_angles(ss, spec):
     ss.Bus.v0.v = [1.0] * ss.Bus.n
 
 
+def _damped_newton(ss, max_iter: int = 80, dv_max: float = 0.1, da_max: float = 0.35, init: bool = True) -> bool:
+    """Newton-Raphson with each step limited (voltage magnitudes by dv_max pu, angles by
+    da_max rad), as PSS/E's non-divergent option does. Used when the plain solve fails,
+    typically on a large case whose stored voltages are not a solution of its data."""
+    import numpy as np
+    from andes.shared import sparse
+    pf, dae = ss.PFlow, ss.dae
+    if init:
+        pf.init()
+    else:                                   # carry on from the current solution (set points changed)
+        pf.converged = False
+        pf.niter = 0
+        pf.mis = [1]
+        ss.vars_to_models()
+    iv, ia = np.array(ss.Bus.v.a, dtype=int), np.array(ss.Bus.a.a, dtype=int)
+    pf.fg_update()
+    best = None
+    while True:
+        f2 = float(np.dot(dae.f, dae.f) + np.dot(dae.g, dae.g))
+        mis = pf._max_mis()
+        if pf.niter == 0:
+            pf.mis[0] = mis
+        else:
+            pf.mis.append(mis)
+        if mis < pf.config.tol:
+            pf.converged = True
+            ss.vars_to_models()
+            break
+        if pf.niter >= max_iter or not np.isfinite(mis):
+            break
+        ss.j_update(pf.models)
+        pf.solver.worker.new_A = True
+        pf.res[:dae.n] = -dae.f[:]
+        pf.res[dae.n:] = -dae.g[:]
+        pf.A = sparse([[dae.fx, dae.gx], [dae.fy, dae.gy]])
+        inc = pf.solver.solve(pf.A, pf.res)
+        ix, iy = np.ravel(inc[:dae.n]), np.ravel(inc[dae.n:])
+        # clip each bus's step (PSS/E DVLIM style), so one ill-conditioned pocket neither
+        # throws its own voltages to a collapsed solution nor freezes the rest of the network
+        if len(iv):
+            iy[iv] = np.clip(iy[iv], -dv_max, dv_max)
+        if len(ia):
+            iy[ia] = np.clip(iy[ia], -da_max, da_max)
+        x0, y0 = dae.x.copy(), dae.y.copy()
+        alpha = 1.0
+        for _ in range(6):                    # backtrack while the mismatch grows
+            dae.x[:] = x0 + alpha * ix
+            dae.y[:] = y0 + alpha * iy
+            ss.vars_to_models()
+            pf.fg_update()
+            if float(np.dot(dae.f, dae.f) + np.dot(dae.g, dae.g)) < f2 or alpha < 0.05:
+                break
+            alpha *= 0.5
+        pf.niter += 1
+        best = mis
+    if pf.converged:
+        pf.x_sol, pf.y_sol = dae.x.copy(), dae.y.copy()
+        ss.b_update(pf.models)
+    return bool(pf.converged)
+
+
+def _plant_groups(ss, term_uid, z_tie: float = 1e-3) -> dict:
+    pv = ss.PV
+    L = ss.Line
+    parent: dict = {}
+
+    def find(a):
+        while parent.get(a, a) != a:
+            a = parent[a]
+        return a
+    terms = {term_uid[k] for k in range(pv.n) if pv.u.v[k]}
+    uid = ss.Bus.idx2uid
+    for i in range(L.n):
+        if not L.u.v[i] or abs(complex(float(L.r.v[i]), float(L.x.v[i]))) >= z_tie:
+            continue
+        a, b = uid(L.bus1.v[i]), uid(L.bus2.v[i])
+        if a in terms and b in terms:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    groups: dict[int, list[int]] = {}
+    for k in range(pv.n):
+        if pv.u.v[k]:
+            groups.setdefault(find(term_uid[k]), []).append(k)
+    # tied units start from one set point
+    for ks in groups.values():
+        if len({term_uid[k] for k in ks}) > 1:
+            v = float(np.mean([pv.v0.v[k] for k in ks]))
+            for k in ks:
+                pv.v0.v[k] = v
+    return groups
+
+
+def _collapsed(ss) -> bool:
+    """A converged answer with energised buses near zero volts is a spurious solution
+    (loads turned into impedances on the way), not the operating point."""
+    v = np.array(ss.Bus.v.v, dtype=float)
+    u = np.array(ss.Bus.u.v, dtype=float) > 0
+    return bool(u.any() and np.min(v[u]) < 0.3)
+
+
+def _run_pflow(ss) -> bool:
+    """ANDES Newton, and the step-limited Newton if that fails. A converged solution
+    becomes the starting point of the next solve (ANDES starts from Bus v0/a0)."""
+    ss.PFlow.run()
+    if ss.PFlow.converged and _collapsed(ss):
+        ss.PFlow.converged = False
+    if not ss.PFlow.converged:
+        ss._damped = True
+        _damped_newton(ss, max_iter=max(60, int(ss.PFlow.config.max_iter) * 3))
+        if ss.PFlow.converged and _collapsed(ss):
+            ss.PFlow.converged = False
+    if ss.PFlow.converged:
+        ss.Bus.v0.v[:] = np.array(ss.Bus.v.v, dtype=float)
+        ss.Bus.a0.v[:] = np.array(ss.Bus.a.v, dtype=float)
+    return bool(ss.PFlow.converged)
+
+
 def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int = 150,
              spec: dict | None = None, warm: bool = False) -> bool:
     """
@@ -803,33 +968,42 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
         ss._v0_sched = np.array(pv.v0.v, dtype=float).copy()
         if spec is not None and not hasattr(ss, "_reg_bus"):
             _setup_regulation(ss, spec)
-        # remote-regulating units start from the terminal voltage stored in the case
+        # every unit starts from the terminal voltage stored in the case, so the first Newton
+        # solve starts at the case's own solution; the outer loop below then moves each
+        # plant to its schedule or its reactive limit (large cases diverge otherwise)
         ss._v0_start = ss._v0_sched.copy()
         bus_uid = {str(b): k for k, b in enumerate(ss.Bus.idx.v)}
-        for k in getattr(ss, "_reg_bus", {}):
+        for k in range(pv.n):
             tb = bus_uid.get(str(pv.bus.v[k]))
-            if tb is not None and 0.85 < ss.Bus.v0.v[tb] < 1.15:
+            if tb is not None and 0.5 < ss.Bus.v0.v[tb] < 1.5:
                 ss._v0_start[k] = ss.Bus.v0.v[tb]
     sched = ss._v0_sched
+    # set points may move between 0.85 and 1.15 pu, or as far as the case itself already has them
+    v_lo = np.minimum(0.85, ss._v0_start)
+    v_hi = np.maximum(1.15, ss._v0_start)
     reg = getattr(ss, "_reg_bus", {})
     w = getattr(ss, "_warm", None) if warm else None
     pv.v0.v[:] = w[0] if w is not None else ss._v0_start
     ss._q_limited = {}
-    ss.PFlow.run()
+    _run_pflow(ss)
     ss._nr_iters = int(ss.PFlow.niter or 0)
     ss._passes = 1
     if not pv.n or not ss.PFlow.converged or (not enforce_q and not reg):
         return bool(ss.PFlow.converged)
     tol = tol_mvar / ss.config.mva
     term_uid = [ss.Bus.idx2uid(b) for b in pv.bus.v]
-    # units on the same terminal bus act as one plant: one set point, pooled Q range
-    groups: dict[int, list[int]] = {}
-    for k in range(pv.n):
-        if pv.u.v[k]:
-            groups.setdefault(term_uid[k], []).append(k)
+    # units on the same terminal bus act as one plant: one set point, pooled Q range;
+    # so do units on buses joined by a near-zero impedance, or their set points fight
+    groups = _plant_groups(ss, term_uid)
     state: dict[int, str] = dict(w[1]) if w is not None else {}
     prev: dict[int, tuple] = {}
-    for _ in range(max_outer):
+    step_max = 0.02
+    gstep: dict = {}
+    gdir: dict = {}
+    grev: dict = {}
+    quiet = 0                            # passes in a row in which no set point moved by 0.2 mpu
+    for n_pass in range(max_outer):
+        biggest = 0.0
         q = np.array(pv.q.v, dtype=float)
         V = np.array(ss.Bus.v.v, dtype=float)
         v0 = pv.v0.v
@@ -870,15 +1044,33 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
                     continue
                 prev.pop(tb, None)
                 nv = cur + (err if ctrl_bus == tb else 0.8 * err)
-            step = max(-0.02, min(0.02, nv - cur))   # damped: plants interact
-            nv = min(max(cur + step, 0.85), 1.15)
+            lim = gstep.get(tb, step_max)
+            step = max(-lim, min(lim, nv - cur))     # damped: plants interact
+            if step and tb in gdir and gdir[tb] * step < 0:
+                grev[tb] = grev.get(tb, 0) + 1
+                if grev[tb] >= 3:                    # reversed again and again: hunting, halve its steps
+                    gstep[tb] = max(lim * 0.5, 2e-5)
+                    step = max(-gstep[tb], min(gstep[tb], step))
+            elif step and tb in gdir and lim < step_max and grev.get(tb, 0) < 3:
+                gstep[tb] = min(lim * 2.0, step_max)  # same way again: let a throttled plant speed back up
+            if step:
+                gdir[tb] = 1 if step > 0 else -1
+            nv = min(max(cur + step, float(v_lo[k0])), float(v_hi[k0]))
             if any(abs(nv - v0[k]) > 1e-7 for k in ks):
+                d = abs(nv - v0[k0])
+                biggest = max(biggest, d if grev.get(tb, 0) >= 3 else 10 * d)   # steady plants: 0.02 mpu
                 for k in ks:
                     v0[k] = nv
                 moved = True
-        if not moved:
-            break
-        ss.PFlow.run()
+        quiet = quiet + 1 if biggest < 2e-4 else 0
+        if not moved or (n_pass > 20 and quiet >= 5):
+            break                               # settled, or plants only creep by fractions of a mV
+        # continue Newton from the last solution: only the set points moved
+        if not (_damped_newton(ss, max_iter=30, init=False) and not _collapsed(ss)):
+            _run_pflow(ss)
+        elif ss.PFlow.converged:
+            ss.Bus.v0.v[:] = np.array(ss.Bus.v.v, dtype=float)
+            ss.Bus.a0.v[:] = np.array(ss.Bus.a.v, dtype=float)
         ss._nr_iters += int(ss.PFlow.niter or 0)
         ss._passes += 1
         if not ss.PFlow.converged:
