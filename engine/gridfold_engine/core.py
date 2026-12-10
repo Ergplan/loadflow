@@ -1036,10 +1036,11 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     Each PV unit holds its scheduled voltage VS either at its own terminal or,
     when the RAW file gives a regulated bus (IREG), at that remote bus. Within
     reactive limits the unit's terminal set point is adjusted in an outer loop
-    until the regulated bus sits at VS; a unit that would exceed Qmax/Qmin is
-    held at the limit instead, and released when control would take it back
-    inside. The units stay PV generators, so machine models initialise from
-    this solution.
+    until the regulated bus sits at VS. A unit that would exceed Qmax/Qmin is
+    switched to its limit inside Newton (its voltage equation replaced by Q =
+    limit, as PSS/E switches PV buses to PQ), and switched back when the
+    regulated voltage passes its schedule. The units stay PV generators, so
+    machine models initialise from this solution.
     """
     pv = ss.PV
     if not warm and spec is not None and getattr(ss, "_case_va", None) is not None:
@@ -1064,17 +1065,36 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     reg = getattr(ss, "_reg_bus", {})
     w = getattr(ss, "_warm", None) if warm else None
     pv.v0.v[:] = w[0] if w is not None else ss._v0_start
+    term_uid = [ss.Bus.idx2uid(b) for b in pv.bus.v]
+    # units on the same terminal bus act as one plant: one set point, pooled Q range;
+    # so do units on buses joined by a near-zero impedance, or their set points fight
+    groups = _plant_groups(ss, term_uid) if pv.n else {}
+    zi, zl, zu = pv.qlim.zi, pv.qlim.zl, pv.qlim.zu
+
+    def pin(ks, where):
+        """Hold units at a reactive limit ('max'/'min') or give them back voltage control (None)."""
+        for k in ks:
+            zi[k] = 0.0 if where else 1.0
+            zu[k] = 1.0 if where == "max" else 0.0
+            zl[k] = 1.0 if where == "min" else 0.0
+
+    pin(range(pv.n), None)
+    state: dict[int, str] = {}
+    if w is not None:                    # a contingency starts from the base case's limits
+        for tb, st in w[1].items():
+            if tb in groups:
+                state[tb] = st
+                pin(groups[tb], st)
     ss._q_limited = {}
-    _run_pflow(ss)
+    # a contingency carries on from the base solution held in the system (only the outage changed);
+    # a fresh start re-initialises from the set points
+    if not (w is not None and _damped_newton(ss, max_iter=40, init=False) and not _collapsed(ss)):
+        _run_pflow(ss)
     ss._nr_iters = int(ss.PFlow.niter or 0)
     ss._passes = 1
     if not pv.n or not ss.PFlow.converged or (not enforce_q and not reg):
         return bool(ss.PFlow.converged)
     tol = tol_mvar / ss.config.mva
-    term_uid = [ss.Bus.idx2uid(b) for b in pv.bus.v]
-    # units on the same terminal bus act as one plant: one set point, pooled Q range;
-    # so do units on buses joined by a near-zero impedance, or their set points fight
-    groups = _plant_groups(ss, term_uid)
     # plants on different buses regulating the same remote bus share its reactive power in
     # proportion to their RMPCT, as PSS/E does (otherwise the split between them is arbitrary)
     rmpct = getattr(ss, "_rmpct", {})
@@ -1091,8 +1111,8 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
             per_bus[term_uid[k]] = max(per_bus.get(term_uid[k], 0.0), rmpct.get(k, 100.0))
         return max(sum(per_bus.values()), 1e-6)
     weight = {tb: _plant_weight(groups[tb]) for tbs in share.values() for tb in tbs}
-    state: dict[int, str] = dict(w[1]) if w is not None else {}
-    prev: dict[int, tuple] = {}
+    shared = set(weight)
+    released: dict = {}                  # times a plant came off a limit (PSS/E-style hunting guard)
     step_max = 0.02
     gstep: dict = {}
     gdir: dict = {}
@@ -1109,12 +1129,49 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
         v0 = pv.v0.v
         moved = False
         corr: dict = {}                  # Q (pu) each sharing plant is short of its RMPCT share
-        for tbs in share.values():
-            free = [tb for tb in tbs if tb not in state]
-            if len(free) > 1:
-                qs = {tb: float(sum(q[k] for k in groups[tb])) for tb in free}
+        for cb, tbs in share.items():
+            # PSS/E's rule for plants regulating one bus: the total Mvar is shared in proportion
+            # to RMPCT; a plant whose share is beyond its range is held at that limit and the rest
+            # is shared among the others. Decided afresh every pass, so a plant comes off its
+            # limit as soon as its share fits again.
+            qs = {tb: float(sum(q[k] for k in groups[tb])) for tb in tbs}
+            hi = {tb: float(sum(pv.qmax.v[k] for k in groups[tb])) for tb in tbs}
+            lo = {tb: float(sum(pv.qmin.v[k] for k in groups[tb])) for tb in tbs}
+            err_c = sched[groups[tbs[0]][0]] - V[cb]
+            if all(tb in state for tb in tbs) and len({state[tb] for tb in tbs}) == 1:
+                st0 = state[tbs[0]]
+                if (st0 == "max" and err_c < -1e-5) or (st0 == "min" and err_c > 1e-5):
+                    for tb in tbs:               # the whole set back to control
+                        state.pop(tb)
+                        pin(groups[tb], None)
+                        for k in groups[tb]:
+                            v0[k] = float(V[tb])
+                    moved, biggest = True, max(biggest, 1.0)
+                continue
+            free, qtot, at = list(tbs), sum(qs.values()), {}
+            while free and enforce_q:
                 wsum = sum(weight[tb] for tb in free)
-                qtot = sum(qs.values())
+                over = next(((tb, "max" if qtot * weight[tb] / wsum > hi[tb] else "min") for tb in free
+                             if not lo[tb] - tol <= qtot * weight[tb] / wsum <= hi[tb] + tol), None)
+                if over is None:
+                    break
+                at[over[0]] = over[1]
+                free.remove(over[0])
+                qtot -= hi[over[0]] if over[1] == "max" else lo[over[0]]
+            for tb in tbs:
+                want = at.get(tb)
+                if want and state.get(tb) != want:
+                    state[tb] = want
+                    pin(groups[tb], want)
+                    moved, biggest = True, max(biggest, 1.0)
+                elif not want and tb in state and free:
+                    state.pop(tb)
+                    pin(groups[tb], None)
+                    for k in groups[tb]:
+                        v0[k] = float(V[tb])
+                    moved, biggest = True, max(biggest, 1.0)
+            if len(free) > 1:
+                wsum = sum(weight[tb] for tb in free)
                 for tb in free:
                     corr[tb] = qtot * weight[tb] / wsum - qs[tb]
         for tb, ks in groups.items():
@@ -1124,36 +1181,38 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
             qmin = float(sum(pv.qmin.v[k] for k in ks))
             ctrl_bus = reg.get(k0, tb)
             err = sched[k0] - V[ctrl_bus]          # >0: regulated voltage too low
-            qtarget = None
-            if enforce_q and qg > qmax + tol:
-                qtarget, state[tb] = qmax, "max"
-            elif enforce_q and qg < qmin - tol:
-                qtarget, state[tb] = qmin, "min"
-            elif state.get(tb) == "max" and err > 1e-5:
-                if abs(qg - qmax) <= tol:
-                    continue                       # pinned at Qmax, voltage still short
-                qtarget = qmax                     # drifted off the limit: pull back to it
-            elif state.get(tb) == "min" and err < -1e-5:
-                if abs(qg - qmin) <= tol:
-                    continue
-                qtarget = qmin
-            else:
-                state.pop(tb, None)
+            st = state.get(tb)
+            if st and tb in shared:
+                continue                           # its limit is decided with the plants it shares with
+            if st:
+                # at a limit: back to voltage control once the regulated voltage passes its
+                # schedule (above it at Qmax, below it at Qmin); a plant that keeps coming off
+                # and back stays at its limit after the third time
+                if ((st == "max" and err < -1e-5) or (st == "min" and err > 1e-5)) and released.get(tb, 0) < 3:
+                    released[tb] = released.get(tb, 0) + 1
+                    state.pop(tb)
+                    pin(ks, None)
+                    nv = float(V[tb])          # carry on from the terminal voltage it reached at the limit
+                    for k in ks:
+                        v0[k] = min(max(nv, float(v_lo[k])), float(v_hi[k]))
+                    moved, biggest = True, max(biggest, 1.0)
+                continue
+            # past a limit while the regulated voltage still asks for more in that direction: pin it.
+            # (Past a limit with the voltage already beyond its schedule, the set point step below
+            # brings the plant back inside; pinning it there is how remote plants got stuck.)
+            # far past a limit once the loop has settled: pin it whatever the voltage says
+            far = 0.2 * max(qmax - qmin, tol) if n_pass >= 10 else np.inf
+            if enforce_q and tb not in shared and ((qg > qmax + tol and (err > -1e-4 or qg > qmax + far))
+                              or (qg < qmin - tol and (err < 1e-4 or qg < qmin - far))):
+                state[tb] = "max" if qg > qmax + tol else "min"
+                pin(ks, state[tb])
+                moved, biggest = True, max(biggest, 1.0)
+                continue
             cur = v0[k0]
-            if qtarget is not None:
-                if tb in prev and abs(qg - prev[tb][1]) > 1e-9:
-                    slope = (cur - prev[tb][0]) / (qg - prev[tb][1])
-                    slope = min(max(slope, 1e-4), 0.5)
-                else:
-                    slope = 0.05
-                prev[tb] = (cur, qg)
-                nv = cur + slope * (qtarget - qg)
-            else:
-                c = corr.get(tb, 0.0)
-                if abs(err) < 2e-5 and abs(c) <= tol and all(abs(v0[k] - cur) < 1e-9 for k in ks):
-                    continue
-                prev.pop(tb, None)
-                nv = cur + (err if ctrl_bus == tb else 0.8 * err) + 0.05 * c
+            c = corr.get(tb, 0.0)
+            if abs(err) < 2e-5 and abs(c) <= tol and all(abs(v0[k] - cur) < 1e-9 for k in ks):
+                continue
+            nv = cur + (err if ctrl_bus == tb else 0.8 * err) + 0.05 * c
             lim = gstep.get(tb, step_max)
             step = max(-lim, min(lim, nv - cur))     # damped: plants interact
             if step and tb in gdir and gdir[tb] * step < 0:
@@ -1185,6 +1244,12 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
         ss._passes += 1
         if not ss.PFlow.converged:
             return False
+    # a unit held at a limit keeps the terminal voltage it reached as its set point: ANDES starts
+    # every later solve (a contingency, a re-solve) from the PV set points
+    Vend = np.array(ss.Bus.v.v, dtype=float)
+    for tb in state:
+        for k in groups.get(tb, []):
+            pv.v0.v[k] = float(Vend[term_uid[k]])
     ss._q_limited = {k: st for tb, st in state.items() for k in groups.get(tb, [])}
     ss._last_solution = (np.array(pv.v0.v, dtype=float).copy(), dict(state))
     return bool(ss.PFlow.converged)
