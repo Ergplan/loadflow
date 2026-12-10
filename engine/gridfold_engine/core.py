@@ -1281,6 +1281,23 @@ def _line_flows(ss):
     Q1 = u * (-v1**2 * (bh + bhk) * it2 - v1 * v2 * (ghk * np.sin(d) - bhk * np.cos(d)) * it)
     P2 = u * (v2**2 * (gh + ghk) - v1 * v2 * (ghk * np.cos(d) - bhk * np.sin(d)) * it)
     Q2 = u * (-v2**2 * (bh + bhk) + v1 * v2 * (ghk * np.sin(d) + bhk * np.cos(d)) * it)
+    # a line's reactors are part of its flow at each end, as PSS/E reports branch flows
+    ls = getattr(ss, "_line_shunts", None)
+    if ls:
+        P1, Q1, P2, Q2 = P1.copy(), Q1.copy(), P2.copy(), Q2.copy()
+        for lid, sids in ls.items():
+            j = L.idx2uid(lid)
+            for sid in sids:
+                m = ss.Shunt.idx2uid(sid)
+                if not ss.Shunt.u.v[m]:
+                    continue
+                g, b = float(ss.Shunt.g.v[m]), float(ss.Shunt.b.v[m])
+                if sid.endswith("_1"):
+                    P1[j] += v1[j] ** 2 * g
+                    Q1[j] += -v1[j] ** 2 * b
+                else:
+                    P2[j] += v2[j] ** 2 * g
+                    Q2[j] += -v2[j] ** 2 * b
     return P1, Q1, P2, Q2
 
 
@@ -1404,7 +1421,7 @@ def _shunt_p(ss, v):
     bus_uid = {str(i): k for k, i in enumerate(ss.Bus.idx.v)}
     p = 0.0
     for k in range(ss.Shunt.n):
-        if ss.Shunt.u.v[k]:
+        if ss.Shunt.u.v[k] and not str(ss.Shunt.idx.v[k]).startswith("LS_"):   # line shunts are in line flows
             p += ss.Shunt.g.v[k] * v[bus_uid[str(ss.Shunt.bus.v[k])]] ** 2
     return p
 
