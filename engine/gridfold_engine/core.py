@@ -409,7 +409,10 @@ def fix_three_winding_taps(ss, raw_path: str) -> list[str]:
 
 def fix_line_shunts(ss, raw_path: str) -> list[str]:
     """ANDES 2.0 reads no line-end shunts (GI, BI, GJ, BJ) from RAW branch records, so
-    line reactors on long EHV lines go missing and voltages rise. Put them back."""
+    line reactors on long EHV lines go missing and voltages rise. Put them back, as shunt
+    devices at each end that switch with their line: ANDES's own line-end parameters cannot
+    be used, as its line equations apply the from-end shunt at both ends (a reactor at the
+    to-end only would vanish, one at the from-end would count twice)."""
     try:
         with open(raw_path, "r", encoding="latin-1") as f:
             lines = f.read().split("\n")
@@ -425,9 +428,10 @@ def fix_line_shunts(ss, raw_path: str) -> list[str]:
     for j in range(ss.Line.n):
         by_pair.setdefault((str(ss.Line.bus1.v[j]), str(ss.Line.bus2.v[j])), []).append(j)
     used: dict = {}
-    g1, b1, g2, b2 = (list(getattr(ss.Line, p).v) for p in ("g1", "b1", "g2", "b2"))
     n = 0
     mva = float(ss.config.mva)
+    vn = {str(b): float(v) for b, v in zip(ss.Bus.idx.v, ss.Bus.Vn.v)}
+    ss._line_shunts = {}
     for l in lines[a + 1:b]:
         t = l.split("/")[0].split(",")
         if len(t) < 13:
@@ -444,13 +448,22 @@ def fix_line_shunts(ss, raw_path: str) -> list[str]:
         if k >= len(c) or not (gi or bi or gj or bj):
             continue
         j = c[k]
-        g1[j], b1[j], g2[j], b2[j] = gi, bi, gj, bj
+        lid = ss.Line.idx.v[j]
+        made = []
+        for end, (g, b) in enumerate(((gi, bi), (gj, bj))):
+            if not (g or b):
+                continue
+            bus = ss.Line.bus1.v[j] if end == 0 else ss.Line.bus2.v[j]
+            sid = f"LS_{lid}_{end + 1}"
+            ss.add("Shunt", dict(idx=sid, name=f"Line shunt {lid} end {end + 1}", bus=bus, Sn=mva,
+                                 Vn=vn.get(str(bus), 1.0), g=g, b=b, u=float(ss.Line.u.v[j])))
+            made.append(sid)
+        ss._line_shunts[lid] = made
         n += 1
     if not n:
         return []
-    ss.Line.g1.v, ss.Line.b1.v, ss.Line.g2.v, ss.Line.b2.v = g1, b1, g2, b2
-    del mva
-    return [f"Added the line-end shunts (line reactors) of {n} branch(es), which the reader leaves out."]
+    return [f"Added the line-end shunts (line reactors) of {n} branch(es), which the reader leaves out; "
+            f"they switch with their line."]
 
 
 def fix_two_winding_windv2(ss, raw_path: str) -> list[str]:
@@ -1562,11 +1575,17 @@ def _trip(ss, model, idx):
             for j, d in zip(others, share):
                 p0[j] = p0[j] + d
     ss.models[model].set_status(idx, 0)
+    if model == "Line":                  # its line reactors go out with it
+        for sid in getattr(ss, "_line_shunts", {}).get(idx, []):
+            ss.Shunt.set_status(sid, 0)
     return saved
 
 
 def _restore(ss, model, idx, saved):
     ss.models[model].set_status(idx, 1)
+    if model == "Line":
+        for sid in getattr(ss, "_line_shunts", {}).get(idx, []):
+            ss.Shunt.set_status(sid, 1)
     if saved is not None:
         ss.PV.p0.v[:] = saved
 

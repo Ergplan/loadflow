@@ -272,3 +272,33 @@ def test_sanitizer_repairs_names_and_contradictory_nomv(tmp_path):
     text = raw.read_text()
     assert "'O`Donnell 1'" in text and any("apostrophe" in n for n in notes)
     assert "1.043750,138.000," in text and any("NOMV" in n for n in notes)
+
+
+def test_line_reactor_at_one_end_only(tmp_path):
+    """A line reactor at the to-end only (BJ) must sit at that end: ANDES's own line model
+    applies the from-end shunt at both ends, which lost such reactors on the NR case."""
+    pp = pytest.importorskip("pandapower")
+    from gridfold_engine import psse_convert as C
+    src = open(os.path.join(HERE, "data", "tiny_v34.raw"), encoding="latin-1").read()
+    a = "  0.00000, -0.50000,  0.00000, -0.50000,1,1,   300.0,   1,1.0000\n     2,     3,"
+    assert a in src
+    src = src.replace(a, "  0.00000,  0.00000,  0.00000, -1.00000,1,1,   300.0,   1,1.0000\n     2,     3,", 1)
+    raw = tmp_path / "one_end.raw"
+    raw.write_text(src, encoding="latin-1")
+    out = tmp_path / "case.raw"
+    C.convert_file(str(raw), str(out))
+    r = E.run_loadflow({"source": {"kind": "upload", "main": str(out), "name": "one_end.raw"}})
+    v = {b["idx"]: b["v"] for b in r["buses"]}
+    n = pp.create_empty_network(sn_mva=100, f_hz=50)
+    b = [pp.create_bus(n, 400) for _ in range(3)]
+    zb = 400 ** 2 / 100
+    for i, j in ((0, 1), (1, 2)):
+        pp.create_line_from_parameters(n, b[i], b[j], 1, 0.002 * zb, 0.025 * zb, 1.2 / zb / (2 * np.pi * 50) * 1e9, 1)
+    pp.create_shunt(n, b[1], q_mvar=100, p_mw=0)          # line 1: 100 Mvar at its to-end (bus 2)
+    for k in (1, 2):
+        pp.create_shunt(n, b[k], q_mvar=50, p_mw=0)       # line 2: 50 Mvar at each end
+    pp.create_ext_grid(n, b[0], vm_pu=1.03)
+    pp.create_load(n, b[1], 300, 80)
+    pp.create_gen(n, b[2], 150, vm_pu=1.02)
+    pp.runpp(n, tolerance_mva=1e-9)
+    assert v[2] == pytest.approx(float(n.res_bus.vm_pu[b[1]]), abs=2e-4)

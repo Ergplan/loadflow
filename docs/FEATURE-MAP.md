@@ -47,11 +47,13 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Texas A&M ACTIVSg10k | 9,700 | PowerWorld | 0.00006 pu | 0.0004 pu | 0.0045 pu | 0.4° |
 | NZ North Island peak / light | 506 | PowerFactory (Transpower) | 0.0002 pu | 0.001 pu | 0.003 / 0.010 pu | 0.7° |
 | NZ South Island peak / light | 294 | PowerFactory (Transpower) | 0.0002–0.001 pu | 0.003 pu | 0.005 pu | 0.3° |
-| Grid-India NR (engine only) | 13,417 | stored in the case | 0.0026 pu | 0.015 pu | 0.16 pu | — |
+| Grid-India NR (engine only) | 13,417 | stored in the case | 0.0004 pu | 0.0044 pu | 0.061 pu | — |
 
 Generators at a reactive limit are switched to that limit inside Newton (their voltage equation replaced by Q = limit, as PSS/E switches PV buses to PQ) and switched back when the regulated voltage passes its schedule. Plants regulating one remote bus share its Mvar in proportion to RMPCT; a plant whose share is beyond its range is held at the limit and the rest shared among the others.
 
-Open on NR: the North-East region (about 0.03 pu low) and Goa (0.066 pu low) account for most of the difference; the HVDC reactive assumption was ruled out (changing it moves them by under 0.002 pu).
+Line reactors (branch-end shunts GI/BI, GJ/BJ) are modelled as shunts at their own end that switch with the line: ANDES's line model applies the from-end shunt at both ends, which lost reactors fitted only at the to-end (about 30,000 Mvar of mismatch on NR, and the North-East and Goa sitting 0.03–0.07 pu low).
+
+`python3 tools/stored_check.py <case>` puts a file's stored voltages into the engine's network and lists the buses where power does not balance. On NR what remains is concentrated in Haryana, where pairs of neighbouring buses show large opposite MW mismatches across short lines: the stored voltages there predate later edits to the case, so that area cannot serve as a reference.
 
 ### Large cases
 
