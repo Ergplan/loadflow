@@ -256,6 +256,8 @@ async def upload(main: UploadFile = File(...), add: UploadFile | None = File(Non
             ver = C.raw_version(mbytes[:4000].decode("latin-1", "replace"))
             if ext == ".rawx" or (ver or 0) >= 34:
                 os.replace(src, os.path.join(folder, "original" + ext))
+                if ext == ".raw":       # export defects are repaired before the converter reads the file
+                    notes += E.sanitize_raw(os.path.join(folder, "original.raw"))
                 try:
                     notes += C.convert_file(os.path.join(folder, "original" + ext), os.path.join(folder, "case.raw"))
                 except Exception as e:  # noqa: BLE001

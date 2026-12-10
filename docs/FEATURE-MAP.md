@@ -37,6 +37,20 @@ Status: **done** = in the engine and the Studio, tested · **partial** = works w
 | Multi-level contingency (N-1-1) | `n-1-1`: every pair of outages (branches; three-winding transformers trip whole) screened with multi-outage distribution factors, new overloads only, worst pairs checked with AC load flows | numpy (`opf.n_1_1`) | done |
 | Security-constrained redispatch | `redispatch` (N-1 secure) / `redispatch base`: fewest MW moved, or least cost with prices; overloads generation cannot clear are listed; AC check; result can be applied to the case | scipy `linprog` (HiGHS) (`opf.redispatch`) | done (DC; outage constraints per branch) |
 
+### Checked against stored solutions
+
+`python3 tools/reference_cases.py` downloads public cases whose RAW files carry the solving program's answer and compares every bus (December 2026):
+
+| Case | Buses | Solved by | Median ΔV | 95% of buses within | Max ΔV | Max Δangle |
+|---|---|---|---|---|---|---|
+| Texas A&M ACTIVSg2000 | 2,007 | PowerWorld | 0.00002 pu | 0.0001 pu | 0.002 pu | 0.01° |
+| Texas A&M ACTIVSg10k | 9,700 | PowerWorld | 0.0002 pu | 0.002 pu | 0.011 pu | 0.4° |
+| NZ North Island peak / light | 506 | PowerFactory (Transpower) | 0.0002 pu | 0.001 pu | 0.003 / 0.010 pu | 0.7° |
+| NZ South Island peak / light | 294 | PowerFactory (Transpower) | 0.0002–0.001 pu | 0.003 pu | 0.005 pu | 0.3° |
+| Grid-India NR (engine only) | 13,417 | stored in the case | 0.0025 pu | 0.015 pu | 0.16 pu | — |
+
+Known gap: where several neighbouring plants sit on reactive limits (one area of ACTIVSg10k, and NR), the outer voltage-control loop settles about 0.01 pu away from a solver that switches units to their limits inside Newton. That switching is the next solver change.
+
 ### Large cases
 
 Above 3,000 branches the DC studies never form a full PTDF or LODF matrix: factors come column by column (or row by row) from one sparse factorisation, in batches. On such cases:

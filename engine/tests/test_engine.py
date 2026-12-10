@@ -246,3 +246,29 @@ def test_v34_zero_impedance_merge_and_line_reactors(tmp_path):
     v = {b["idx"]: b["v"] for b in r["buses"]}
     assert 3 not in v                                   # merged into bus 2
     assert v[2] == pytest.approx(1.01407, abs=2e-4)     # pandapower: 1.01407 (without the reactors: higher)
+
+
+def test_sanitizer_repairs_names_and_contradictory_nomv(tmp_path):
+    """PowerWorld exports put apostrophes inside quoted names; some v33 files give a winding
+    NOMV that contradicts its bus kV with CW = CZ = 1 (ACTIVSg10k: 345 kV on a 138 kV bus)."""
+    raw = tmp_path / "c.raw"
+    raw.write_text("\n".join([
+        " 0,    100.00, 33, 0, 0, 60.00       / test",
+        "", "",
+        "    1,'O'Donnell 1', 138.0000,3,   1,   1,   1,1.00000,   0.0000",
+        "    2,'Gen        ',  13.8000,2,   1,   1,   1,1.00000,   0.0000",
+        "0 / END OF BUS DATA, BEGIN LOAD DATA",
+        "0 / END OF LOAD DATA, BEGIN FIXED SHUNT DATA",
+        "0 / END OF FIXED SHUNT DATA, BEGIN GENERATOR DATA",
+        "0 / END OF GENERATOR DATA, BEGIN BRANCH DATA",
+        "0 / END OF BRANCH DATA, BEGIN TRANSFORMER DATA",
+        "     1,     2,     0,'1 ',1,1,1,0.0,0.0,2,'  ',1,   1,1.0000",
+        "5.0E-4,3.7E-2, 100.00",
+        "1.043750,345.000,   0.000, 396.26,   0.00,   0.00,0,     0,1.1,0.9,1.01,0.99, 33, 0, 0.0, 0.0,  0.000",
+        "1.000000, 13.800",
+        "0 / END OF TRANSFORMER DATA, BEGIN AREA DATA",
+        "Q"]))
+    notes = E.sanitize_raw(str(raw))
+    text = raw.read_text()
+    assert "'O`Donnell 1'" in text and any("apostrophe" in n for n in notes)
+    assert "1.043750,138.000," in text and any("NOMV" in n for n in notes)

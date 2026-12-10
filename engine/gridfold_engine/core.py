@@ -128,6 +128,53 @@ def source_paths(spec: dict) -> tuple[str, str | None, str]:
     return main, add, src.get("name", os.path.basename(main))
 
 
+def _fix_nomv33(lines: list[str]) -> int:
+    """Version 32/33 files (read directly, not converted): set NOMV to the bus kV where it
+    contradicts it on a winding with CW = CZ = 1 (the v34/35 converter does the same)."""
+    import re
+    try:
+        rev = int(float(lines[0].split("/")[0].split(",")[2]))
+    except (ValueError, IndexError):
+        return 0
+    if rev > 33:
+        return 0
+    kv, i = {}, 3
+    while i < len(lines) and not re.match(r"\s*0\s*(/|$)", lines[i]):
+        f = lines[i].split(",")
+        if len(f) > 2:
+            try:
+                kv[int(float(f[0]))] = float(f[2])
+            except ValueError:
+                pass
+        i += 1
+    a = next((j for j, l in enumerate(lines) if "BEGIN TRANSFORMER DATA" in l.upper()), None)
+    if a is None:
+        return 0
+    n, j = 0, a + 1
+    while j < len(lines) and not re.match(r"\s*0\s*(/|$)", lines[j]):
+        f = lines[j].split(",")
+        try:
+            buses = [int(float(f[0])), int(float(f[1])), int(float(f[2]))]
+            cw, cz = int(float(f[4])), int(float(f[5]))
+        except (ValueError, IndexError):
+            return n
+        nw = 3 if buses[2] else 2
+        if cw == 1 and cz == 1:
+            for w in range(nw):
+                ln = j + 2 + w
+                g = lines[ln].split(",")
+                try:
+                    nomv, bkv = float(g[1]), kv.get(buses[w], 0.0)
+                except (ValueError, IndexError):
+                    continue
+                if nomv and bkv and abs(nomv - bkv) > 0.01 * bkv:
+                    g[1] = f"{bkv:.3f}"
+                    lines[ln] = ",".join(g)
+                    n += 1
+        j += 2 + nw
+    return n
+
+
 def sanitize_raw(path: str) -> list[str]:
     """
     Clean common export defects in PSS/E RAW files in place (the original is
@@ -140,11 +187,19 @@ def sanitize_raw(path: str) -> list[str]:
         lines = f.read().split("\n")
     notes, section = [], "bus"
     fixed = 0
+    quotes = 0
+    # an apostrophe inside a quoted name ('O'Donnell') ends the name early for every reader
+    inner = re.compile(r"'([^',/]*?[A-Za-z])'([A-Za-z][^',]*)'")
     for i, ln in enumerate(lines):
         m = re.search(r"BEGIN (.+?) DATA", ln)
         if ln.strip().startswith("0 /") and m:
             section = m.group(1).lower()
             continue
+        if i > 2 and "'" in ln:
+            new = inner.sub(lambda mm: f"'{mm.group(1)}`{mm.group(2)}'", ln)
+            if new != ln:
+                lines[i] = ln = new
+                quotes += 1
         if "*" in ln and i > 2:
             fields = ln.split(",")
             hit = [j for j, fv in enumerate(fields) if re.fullmatch(r"\s*\*+\s*", fv)]
@@ -156,12 +211,21 @@ def sanitize_raw(path: str) -> list[str]:
                 if len(notes) < 8:
                     notes.append(f"Line {i + 1} ({section} data, '{fields[0].strip()}–{fields[1].strip() if len(fields) > 1 else ''}'): "
                                  f"{len(hit)} overflowed field(s) '****' set to 0")
-    if fixed:
+    n_nomv = _fix_nomv33(lines)
+    if n_nomv:
+        notes.append(f"{n_nomv} transformer winding(s) gave a nominal voltage (NOMV) that contradicts the kV of the "
+                     f"bus they connect to, with ratios and impedances in per unit (CW = CZ = 1). NOMV was set to the "
+                     f"bus kV, as PSS/E reads such data; otherwise the impedance would be scaled by the wrong base.")
+    if quotes:
+        notes.append(f"{quotes} name(s) contained an apostrophe (such as O'Donnell), which ends a quoted name "
+                     f"in a RAW file; it was replaced by ` so the record reads correctly.")
+    if fixed or quotes or n_nomv:
         os.replace(path, path + ".orig")
         with open(path, "w", encoding="latin-1") as f:
             f.write("\n".join(lines))
-        notes.insert(0, f"{fixed} record(s) had overflowed numeric fields ('****', usually branch "
-                        f"ratings of zero-impedance bus ties). They were set to 0, i.e. unrated.")
+        if fixed:
+            notes.insert(0, f"{fixed} record(s) had overflowed numeric fields ('****', usually branch "
+                            f"ratings of zero-impedance bus ties). They were set to 0, i.e. unrated.")
     return notes
 
 
@@ -744,8 +808,8 @@ def _dyn_of(ss, static_idx):
 # --------------------------------------------------------------------------
 # Load flow
 # --------------------------------------------------------------------------
-def _read_raw_gen_regulation(path: str) -> list[tuple[int, int]]:
-    """(terminal bus, regulated bus IREG) for each generator record, in file order."""
+def _read_raw_gen_regulation(path: str) -> list[tuple[int, int, float]]:
+    """(terminal bus, regulated bus IREG, RMPCT) for each generator record, in file order."""
     out = []
     try:
         with open(path, "r", encoding="latin-1") as f:
@@ -755,7 +819,11 @@ def _read_raw_gen_regulation(path: str) -> list[tuple[int, int]]:
         for ln in lines[a + 1:b]:
             f_ = ln.split(",")
             if len(f_) > 7:
-                out.append((int(float(f_[0])), int(float(f_[7]))))
+                try:
+                    rm = float(f_[15]) if len(f_) > 15 else 100.0
+                except ValueError:
+                    rm = 100.0
+                out.append((int(float(f_[0])), int(float(f_[7])), rm if rm > 0 else 100.0))
     except Exception:  # noqa: BLE001
         return []
     return out
@@ -764,6 +832,7 @@ def _read_raw_gen_regulation(path: str) -> list[tuple[int, int]]:
 def _setup_regulation(ss, spec):
     """Map each PV unit to the bus whose voltage it regulates (PSS/E IREG)."""
     ss._reg_bus = {}
+    ss._rmpct = {}
     # every source kind (built-in, uploaded case, file): the RAW file holds IREG
     try:
         main, _, _ = source_paths(spec)
@@ -778,11 +847,12 @@ def _setup_regulation(ss, spec):
     n_remote = 0
     for k in range(ss.PV.n):
         try:
-            term, ireg = recs[int(ss.PV.idx.v[k]) - 1]
+            term, ireg, rm = recs[int(ss.PV.idx.v[k]) - 1]
         except (ValueError, IndexError):
             continue
         if str(term) != str(ss.PV.bus.v[k]):
             continue  # mapping not trustworthy for this unit
+        ss._rmpct[k] = rm
         if ireg not in (0, term) and str(ireg) in bus_uid and ss.Bus.u.v[bus_uid[str(ireg)]] > 0:
             ss._reg_bus[k] = bus_uid[str(ireg)]
             n_remote += 1
@@ -1005,6 +1075,22 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
     # units on the same terminal bus act as one plant: one set point, pooled Q range;
     # so do units on buses joined by a near-zero impedance, or their set points fight
     groups = _plant_groups(ss, term_uid)
+    # plants on different buses regulating the same remote bus share its reactive power in
+    # proportion to their RMPCT, as PSS/E does (otherwise the split between them is arbitrary)
+    rmpct = getattr(ss, "_rmpct", {})
+    share: dict[int, list] = {}
+    for tb, ks in groups.items():
+        cb = reg.get(ks[0], tb)
+        if cb != tb:
+            share.setdefault(cb, []).append(tb)
+    share = {cb: tbs for cb, tbs in share.items() if len(tbs) > 1}
+    # RMPCT is a plant's share (every unit at the bus repeats it), so it counts once per terminal bus
+    def _plant_weight(ks):
+        per_bus: dict = {}
+        for k in ks:
+            per_bus[term_uid[k]] = max(per_bus.get(term_uid[k], 0.0), rmpct.get(k, 100.0))
+        return max(sum(per_bus.values()), 1e-6)
+    weight = {tb: _plant_weight(groups[tb]) for tbs in share.values() for tb in tbs}
     state: dict[int, str] = dict(w[1]) if w is not None else {}
     prev: dict[int, tuple] = {}
     step_max = 0.02
@@ -1022,6 +1108,15 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
         V = np.array(ss.Bus.v.v, dtype=float)
         v0 = pv.v0.v
         moved = False
+        corr: dict = {}                  # Q (pu) each sharing plant is short of its RMPCT share
+        for tbs in share.values():
+            free = [tb for tb in tbs if tb not in state]
+            if len(free) > 1:
+                qs = {tb: float(sum(q[k] for k in groups[tb])) for tb in free}
+                wsum = sum(weight[tb] for tb in free)
+                qtot = sum(qs.values())
+                for tb in free:
+                    corr[tb] = qtot * weight[tb] / wsum - qs[tb]
         for tb, ks in groups.items():
             k0 = ks[0]
             qg = float(sum(q[k] for k in ks))
@@ -1054,10 +1149,11 @@ def solve_pf(ss, enforce_q: bool = True, tol_mvar: float = 0.05, max_outer: int 
                 prev[tb] = (cur, qg)
                 nv = cur + slope * (qtarget - qg)
             else:
-                if abs(err) < 2e-5 and all(abs(v0[k] - cur) < 1e-9 for k in ks):
+                c = corr.get(tb, 0.0)
+                if abs(err) < 2e-5 and abs(c) <= tol and all(abs(v0[k] - cur) < 1e-9 for k in ks):
                     continue
                 prev.pop(tb, None)
-                nv = cur + (err if ctrl_bus == tb else 0.8 * err)
+                nv = cur + (err if ctrl_bus == tb else 0.8 * err) + 0.05 * c
             lim = gstep.get(tb, step_max)
             step = max(-lim, min(lim, nv - cur))     # damped: plants interact
             if step and tb in gdir and gdir[tb] * step < 0:
