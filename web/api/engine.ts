@@ -1,8 +1,8 @@
-// Forwards /api/engine/* to the GridFold engine on the Mac mini, adding the engine token.
+// Forwards /api/engine/* to the GridFold engine (Mac mini or cloud VM), adding the engine token.
 // The engine's address comes from ENGINE_URL, or from the address the engine registered
 // itself (see register.ts) when it runs behind a tunnel whose address can change.
 import { gzipSync } from "node:zlib";
-import { list } from "@vercel/blob";
+import { get } from "@vercel/blob";
 
 let cached: { url: string; at: number } | null = null;
 
@@ -11,10 +11,10 @@ async function engineUrl(): Promise<string | null> {
   if (cached && Date.now() - cached.at < 30_000) return cached.url;
   if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
   try {
-    const { blobs } = await list({ prefix: "engine/registration.json", limit: 1 });
-    if (!blobs.length) return null;
-    const r = await fetch(blobs[0].url + "?t=" + Date.now(), { cache: "no-store" });
-    const j = (await r.json()) as { url?: string };
+    // Private store: the tunnel address is readable only with the project's Blob token.
+    const r = await get("engine/registration.json", { access: "private", useCache: false });
+    if (!r || r.statusCode !== 200) return null;
+    const j = JSON.parse(await new Response(r.stream).text()) as { url?: string };
     if (!j.url) return null;
     cached = { url: j.url.replace(/\/$/, ""), at: Date.now() };
     return cached.url;

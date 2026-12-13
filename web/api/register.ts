@@ -14,7 +14,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "url must be an https origin" }, { status: 400 });
   }
   await put("engine/registration.json", JSON.stringify({ url, at: new Date().toISOString() }), {
-    access: "public", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json",
+    access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json",
   });
   return Response.json({ ok: true, url });
 }
