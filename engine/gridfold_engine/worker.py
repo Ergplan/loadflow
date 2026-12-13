@@ -60,8 +60,8 @@ def run_loadflow(spec):
     return E.run_loadflow(spec)
 
 
-def run_contingency(spec, include_gens=True, max_seconds=240.0, near_bus=None, hops=3):
-    return E.run_contingency(spec, include_gens, max_seconds, near_bus, hops)
+def run_contingency(spec, include_gens=True, max_seconds=240.0, near_bus=None, hops=3, live=None):
+    return E.run_contingency(spec, include_gens, max_seconds, near_bus, hops, live=live)
 
 
 def run_dynamics(spec, events, tf=10.0, criteria=None):

@@ -179,6 +179,7 @@ def explain_n1(without: dict | None, withc: dict, namer: Namer) -> dict:
                           f"The worst: if {namer.outage(top)} trips, {what}."),
                 figures=[dict(label="Outages checked", value=str(n)),
                          dict(label="Made worse by the connection", value=str(len(worse)))],
+                worst_key=top["outage"],
                 worse=[dict(outage=namer.outage(r), severity=r["severity"], note=r.get("note"),
                             v_min=r.get("v_min"), max_loading=r.get("max_loading"),
                             max_loading_line=r.get("max_loading_line")) for r in worse[:10]])

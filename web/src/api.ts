@@ -12,7 +12,12 @@ export type Case = {
   conn_bus?: number | string | null; topology_notes?: string[];
 };
 export type Source = { kind: "stock"; key: string } | { kind: "case"; id: string; name?: string };
-export type Job = { id: string; status: "running" | "done" | "failed"; progress: number; message: string; result?: any; error?: string; kind: string };
+export type Job = { id: string; status: "running" | "done" | "failed"; progress: number; message: string; result?: any; error?: string; kind: string;
+  /** steps reported so far (connection check, substation comparison) */
+  stages?: any[];
+  /** the N-1 outage being solved right now */
+  live?: { n1?: any };
+};
 
 export class EngineError extends Error {
   offline: boolean;
@@ -83,12 +88,12 @@ export const startJob = (kind: string, spec: any, params: any = {}) =>
 
 export const getJob = (id: string) => call<Job>("/jobs/" + id);
 
-export async function waitJob(id: string, onTick?: (j: Job) => void): Promise<Job> {
+export async function waitJob(id: string, onTick?: (j: Job) => void, every = 700): Promise<Job> {
   for (;;) {
     const j = await getJob(id);
     onTick?.(j);
     if (j.status !== "running") return j;
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, every));
   }
 }
 

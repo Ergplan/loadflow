@@ -20,7 +20,19 @@ export type IsoProps = {
   /** a still picture: no zoom buttons, no dragging */
   bare?: boolean;
   limits?: { vmin: number; vmax: number };
+  /** frame these buses (null: the whole network); a new `key` replays the move */
+  camera?: Camera | null;
+  /** the switched-off element: both ends of a line, or the bus of a generator */
+  outage?: (string | number)[] | null;
+  /** buses being looked at right now (a sweeping ring) */
+  scan?: (string | number)[];
+  /** a short label over one bus */
+  callout?: Callout | null;
 };
+
+/** `padBottom`: share of the view kept clear at the bottom (for a caption laid over the map) */
+export type Camera = { focus: (string | number)[] | null; key: string | number; padBottom?: number };
+export type Callout = { bus: string | number; text: string; tone?: "ok" | "warn" | "fail" | "info" };
 
 export const ISO_MAX_BUSES = 250;
 
@@ -396,16 +408,21 @@ export function IsoMap(props: IsoProps) {
     }
   }
   const map = (xs: (string | number)[]) => [...new Set(xs.map((x) => nodeOf[String(x)] ?? String(x)))];
+  const { camera, outage, scan, callout } = props;
   return (
     <IsoCore
       {...props} c={gc} volts={gv} highlight={map(highlight)} problems={map(problems)}
+      camera={camera ? { ...camera, focus: camera.focus ? map(camera.focus) : null } : camera}
+      outage={outage ? map(outage) : outage} scan={scan ? map(scan) : scan}
+      callout={callout ? { ...callout, bus: nodeOf[String(callout.bus)] ?? String(callout.bus) } : callout}
       newBus={newBus != null ? nodeOf[String(newBus)] ?? newBus : newBus}
       onPick={onPick ? (id) => onPick(nodes[id]?.best ?? id) : undefined}
     />
   );
 }
 
-function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onPick, tall, bare, limits = { vmin: 0.95, vmax: 1.05 } }: IsoProps) {
+function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onPick, tall, bare, limits = { vmin: 0.95, vmax: 1.05 },
+  camera, outage, scan = [], callout }: IsoProps) {
   const [colors, setColors] = useState<Record<string, string>>(readColors);
   useEffect(() => {
     const read = () => setColors(readColors());
@@ -483,7 +500,48 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
   useEffect(() => setView(bounds), [bounds]);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ x: number; y: number; v: typeof view; moved: boolean } | null>(null);
-  const zoom = (f: number) => setView((v) => ({ x: v.x + (v.w * (1 - f)) / 2, y: v.y + (v.h * (1 - f)) / 2, w: v.w * f, h: v.h * f }));
+  const viewNow = useRef(view);
+  viewNow.current = view;
+  const flight = useRef<number | null>(null);
+  const stopFlight = () => { if (flight.current) cancelAnimationFrame(flight.current); flight.current = null; };
+  const zoom = (f: number) => { stopFlight(); setView((v) => ({ x: v.x + (v.w * (1 - f)) / 2, y: v.y + (v.h * (1 - f)) / 2, w: v.w * f, h: v.h * f })); };
+
+  // camera: glide to frame the buses being checked
+  const camKey = camera ? `${camera.key}|${(camera.focus || []).join(",")}` : "";
+  useEffect(() => {
+    if (!camera) return;
+    let target = bounds;
+    const ids = (camera.focus || []).map(String).filter((id) => geo.pos[id]);
+    if (ids.length) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const id of ids) {
+        const [x, y] = geo.pos[id];
+        for (const p of [P(x - 1.6, y - 1.6, 0), P(x + 1.6, y + 1.6, 0), P(x, y, 85), P(x - 2.4, y + 2.4, 0), P(x + 2.4, y - 2.4, 0)]) {
+          x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
+        }
+      }
+      const m = 50, pad = Math.min(0.45, Math.max(0, camera.padBottom || 0));
+      let w = x1 - x0 + 2 * m, h = (y1 - y0 + 2 * m) / (1 - pad);
+      const minW = Math.min(bounds.w, 640);       // a close-up, whatever the size of the network
+      const aspect = bounds.w / bounds.h;
+      w = Math.max(w, minW, h * aspect); h = Math.max(h, w / aspect);
+      // the buses sit in the part of the view the caption leaves clear
+      target = { x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - (h * (1 - pad)) / 2, w, h };
+    }
+    stopFlight();
+    const from = viewNow.current, t0 = performance.now();
+    const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const dur = reduce ? 0 : 1100;
+    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const stepFn = (now: number) => {
+      const t = dur ? Math.min(1, (now - t0) / dur) : 1, k = ease(t);
+      setView({ x: from.x + (target.x - from.x) * k, y: from.y + (target.y - from.y) * k,
+        w: from.w + (target.w - from.w) * k, h: from.h + (target.h - from.h) * k });
+      flight.current = t < 1 ? requestAnimationFrame(stepFn) : null;
+    };
+    flight.current = requestAnimationFrame(stepFn);
+    return stopFlight;
+  }, [camKey, bounds]);
 
   if (!colors.power) return <div className={`net iso ${tall ? "tall" : ""}`} />;
   const hi = new Set(highlight.map(String));
@@ -499,6 +557,12 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
   const kvs = [...new Set(c.buses.map((b) => b.Vn))].sort((a, b) => a - b);
   const sizeOf = (kv: number) => 1.0 + 0.35 * Math.min(3, kvs.indexOf(kv));
 
+  const outIds = (outage || []).map(String);
+  const outPair = outIds.length === 2 && outIds[0] !== outIds[1] ? outIds : null;
+  const outBus = outIds.length === 1 || (outIds.length === 2 && outIds[0] === outIds[1]) ? outIds[0] : null;
+  const scanSet = new Set(scan.slice(0, 60).map(String));
+  let calloutEl: ReactElement | null = null;
+
   // painter's order: lines first, then everything on the ground sorted by depth
   const lineEls: ReactElement[] = [];
   const items: { depth: number; el: ReactElement }[] = [];
@@ -507,9 +571,20 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
     const a = geo.pos[String(l.bus1)], b = geo.pos[String(l.bus2)];
     if (!a || !b) return;
     const off = (l as any).u === 0;
+    const tripped = outPair != null && ((String(l.bus1) === outPair[0] && String(l.bus2) === outPair[1]) || (String(l.bus1) === outPair[1] && String(l.bus2) === outPair[0]));
+    if (tripped) {
+      const m0 = P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 40);
+      labels.push(
+        <g key={`out${li}`} className="iso-out-tag">
+          <rect x={m0[0] - 44} y={m0[1] - 13} width={88} height={20} rx={10} />
+          <text x={m0[0]} y={m0[1] + 1} textAnchor="middle">Switched off</text>
+        </g>,
+      );
+    }
     if (l.trafo) {
       const pa = P(a[0], a[1], 6), pb = P(b[0], b[1], 6);
-      lineEls.push(<line key={`t${li}`} x1={pa[0]} y1={pa[1]} x2={pb[0]} y2={pb[1]} stroke="var(--iso-steel)" strokeWidth={1.3} strokeDasharray={off ? "3 3" : undefined} />);
+      if (tripped) lineEls.push(<line key={`tg${li}`} x1={pa[0]} y1={pa[1]} x2={pb[0]} y2={pb[1]} className="iso-out-glow" />);
+      lineEls.push(<line key={`t${li}`} x1={pa[0]} y1={pa[1]} x2={pb[0]} y2={pb[1]} stroke={tripped ? colors.red : "var(--iso-steel)"} strokeWidth={tripped ? 2.2 : 1.3} strokeDasharray={off || tripped ? "3 3" : undefined} />);
       const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       items.push({ depth: mid[0] + mid[1], el: <g key={`tx${li}`}><title>{`${l.name} (transformer)`}</title><Transformer at={mid} col={colors.heat} /></g> });
       return;
@@ -538,7 +613,9 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
     const conn = String(l.idx) === "Line_conn";
     items.push({
       depth: (a[0] + a[1] + b[0] + b[1]) / 2 + 0.5,
-      el: <path key={`c${li}`} d={d} fill="none" stroke={conn ? "#9b87f5" : "var(--iso-wire)"} strokeWidth={conn ? 1.3 : 0.9} strokeDasharray={off ? "4 4" : undefined}><title>{l.name}</title></path>,
+      el: tripped
+        ? <g key={`c${li}`}><path d={d} className="iso-out-glow" /><path d={d} fill="none" stroke={colors.red} strokeWidth={1.8} strokeDasharray="5 4" className="iso-out-line"><title>{`${l.name}: switched off`}</title></path></g>
+        : <path key={`c${li}`} d={d} fill="none" stroke={conn ? "#9b87f5" : "var(--iso-wire)"} strokeWidth={conn ? 1.3 : 0.9} strokeDasharray={off ? "4 4" : undefined}><title>{l.name}</title></path>,
     });
   });
 
@@ -557,6 +634,8 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
         <g key={`b${id}`} className={onPick ? "iso-pick" : undefined} onClick={() => { if (!drag.current?.moved && onPick) onPick(id); }}>
           <title>{`${name} · ${b.Vn} kV${v !== undefined ? ` · ${(v * 100).toFixed(1)}% of normal` : ""}`}</title>
           {hi.has(id) && <ellipse cx={top[0]} cy={top[1] + 4} rx={s * U * 1.25} ry={s * U * 0.72} fill="none" stroke={colors.ink} strokeWidth={1.6} strokeDasharray="5 3" className="iso-ring" />}
+          {scanSet.has(id) && <ellipse cx={top[0]} cy={top[1] + 4} rx={s * U * 1.5} ry={s * U * 0.86} className="iso-scan" />}
+          {outBus === id && <ellipse cx={top[0]} cy={top[1] + 4} rx={s * U * 1.6} ry={s * U * 0.92} fill="none" stroke={colors.red} strokeWidth={2.4} strokeDasharray="4 3" className="iso-ring" />}
           <Box x={x} y={y} w={s} d={s} h={8} col={col} />
           {/* busbar gantry */}
           <g stroke="var(--iso-steel)" strokeWidth={1.2} strokeLinecap="round">
@@ -571,6 +650,17 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
     for (let k = 0; k < inner; k++) {
       const tx = x + s * 0.5 + 0.55, ty = y - s * 0.35 + k * 0.62;
       items.push({ depth: tx + ty + 0.01, el: <g key={`in${id}-${k}`}><title>{`${(b as any).inner} transformer(s) inside ${name}`}</title><Transformer at={[tx, ty]} col={colors.heat} /></g> });
+    }
+    if (callout && String(callout.bus) === id) {
+      const [cx, cy] = P(x, y, 104);
+      const w = Math.min(420, Math.max(90, callout.text.length * 6.4 + 24));
+      calloutEl = (
+        <g key="callout" className={`iso-callout t-${callout.tone || "info"}`}>
+          <rect x={cx - w / 2} y={cy - 16} width={w} height={26} rx={6} />
+          <path d={`M${cx - 6},${cy + 10} L${cx},${cy + 18} L${cx + 6},${cy + 10} Z`} />
+          <text x={cx} y={cy + 2} textAnchor="middle">{callout.text}</text>
+        </g>
+      );
     }
     labels.push(
       <g key={`l${id}`} className={onPick ? "iso-pick" : undefined} onClick={() => { if (!drag.current?.moved && onPick) onPick(id); }}>
@@ -616,7 +706,7 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
     <div className={`net iso ${tall ? "tall" : ""} ${bare ? "bare" : ""}`}>
       <svg
         ref={svgRef} viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`} preserveAspectRatio="xMidYMid meet"
-        onPointerDown={(e) => { if (bare) return; const p = toSvg(e); drag.current = { ...p, v: view, moved: false }; }}
+        onPointerDown={(e) => { if (bare) return; stopFlight(); const p = toSvg(e); drag.current = { ...p, v: view, moved: false }; }}
         onPointerMove={(e) => {
           if (!drag.current || e.buttons !== 1) return;
           const p = toSvg(e), d = drag.current;
@@ -637,11 +727,12 @@ function IsoCore({ c, volts, highlight = [], problems = [], newBus, newKind, onP
         {lineEls}
         {items.map((i) => i.el)}
         {labels}
+        {calloutEl}
       </svg>
       {!bare && <div className="iso-tools">
         <button onClick={() => zoom(0.75)} aria-label="Zoom in">+</button>
         <button onClick={() => zoom(1.33)} aria-label="Zoom out">−</button>
-        <button onClick={() => setView(bounds)} aria-label="Fit">Fit</button>
+        <button onClick={() => { stopFlight(); setView(bounds); }} aria-label="Fit">Fit</button>
       </div>}
     </div>
   );

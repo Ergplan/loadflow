@@ -54,6 +54,21 @@ app.add_middleware(GZipMiddleware, minimum_size=4096)     # national cases: MB-s
 _pool: cf.ProcessPoolExecutor | None = None
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
+LIVE: dict[str, object] = {}      # job id -> shared dict a worker process writes into while it runs
+_mgr = None
+
+
+def live_dict():
+    """A dict worker processes can write into (each N-1 outage as it is solved). None if unavailable:
+    the study then runs as before, just without the outage-by-outage view."""
+    global _mgr
+    try:
+        if _mgr is None:
+            _mgr = mp.get_context("spawn").Manager()
+        return _mgr.dict()
+    except Exception as e:  # noqa: BLE001
+        print(f"[gridfold] live progress unavailable: {e}")
+        return None
 
 
 def pool() -> cf.ProcessPoolExecutor:
@@ -359,8 +374,9 @@ def _job_thread(jid: str, req: JobReq):
             res = run_sync("run_loadflow", spec)
         elif req.kind == "contingency":
             progress(0, 1, "Switching off each line and generator in turn")
+            LIVE[jid] = live_dict()
             res = run_sync("run_contingency", spec, p.get("include_gens", True),
-                           float(p.get("max_seconds", 240)), p.get("near_bus"), int(p.get("hops", 3)))
+                           float(p.get("max_seconds", 240)), p.get("near_bus"), int(p.get("hops", 3)), LIVE[jid])
         elif req.kind == "dynamics":
             progress(0, 1, "Simulating the disturbance")
             res = run_sync("run_dynamics", spec, p.get("events", []), float(p.get("tf", 10)), p.get("criteria"))
@@ -372,9 +388,14 @@ def _job_thread(jid: str, req: JobReq):
             job["steps"] = []
             res = A.run_agent(str(p.get("prompt", ""))[:AI_PROMPT_CHARS], spec, p.get("context") or {}, run_sync, progress, job["steps"])
         elif req.kind == "site_ranking":
-            res = P.site_ranking(spec, p["connection"], p.get("options", {}), run_sync, progress)
+            job["stages"] = []
+            res = P.site_ranking(spec, p["connection"], p.get("options", {}), run_sync, progress,
+                                 stages=job["stages"], workers=WORKERS)
         elif req.kind == "connection_check":
-            res = P.connection_check(spec, p["connection"], p.get("options", {}), run_sync, progress)
+            job["stages"] = []
+            LIVE[jid] = live_dict()
+            res = P.connection_check(spec, p["connection"], p.get("options", {}), run_sync, progress,
+                                     stages=job["stages"], live=LIVE[jid], workers=WORKERS)
         else:
             raise E.StudyError(f"Unknown study type {req.kind!r}")
         job.update(status="done", progress=1.0, message="Done", result=res, finished=time.time())
@@ -383,6 +404,8 @@ def _job_thread(jid: str, req: JobReq):
     except Exception as e:  # noqa: BLE001
         job.update(status="failed", error=f"Unexpected engine error: {type(e).__name__}: {e}",
                    finished=time.time())
+    finally:
+        LIVE.pop(jid, None)
 
 
 @app.post("/jobs", dependencies=[Depends(auth)])
@@ -412,7 +435,16 @@ def get_job(jid: str):
     j = JOBS.get(jid)
     if not j:
         raise HTTPException(404, "This study is no longer on the engine (it may have restarted). Please run it again.")
-    return j
+    out = dict(j)                       # a copy: the job thread keeps adding to it while we answer
+    if "stages" in out:
+        out["stages"] = list(out["stages"])
+    lv = LIVE.get(jid)
+    if lv is not None and out.get("status") == "running":
+        try:
+            out["live"] = dict(lv)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 @app.exception_handler(HTTPException)

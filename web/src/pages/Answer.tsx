@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { DEMOS, waitJob, type Case, type Job } from "../api";
+import { DEMOS, describe, waitJob, type Case, type Job } from "../api";
 import { go, type EngineState, type Route } from "../App";
 import { NetworkMap } from "../components/NetworkMap";
 import { Plot, T, Table, fmt, pctOf } from "../components/ui";
 import { ReportHead, ReportMethods } from "../components/report";
+import { EngineCard, RunView, type RunInfo } from "../components/RunView";
 
 type Req = { net: any; conn: any; km: number; lineKey: string; lineTitle: string; opts: any; isLoad: boolean };
 const ST: Record<string, string> = { ok: "Passed", warn: "Needs attention", fail: "Failed", unknown: "Couldn't tell", skip: "Skipped" };
@@ -13,54 +14,94 @@ export function Answer({ route, example }: { route: Route; engine: EngineState; 
   const [job, setJob] = useState<Job | null>(null);
   const [req, setReq] = useState<Req | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [net, setNet] = useState<Case | null>(null);
+  const [arrivedDone, setArrivedDone] = useState<boolean | null>(null);
+  const [played, setPlayed] = useState(false);
+  const [jump, setJump] = useState<{ stage: string; n: number } | null>(null);
 
   useEffect(() => {
-    setJob(null); setErr(null);
+    setJob(null); setErr(null); setNet(null); setArrivedDone(null); setPlayed(false); setJump(null);
     if (example) {
       const d = DEMOS.find((x) => x.id === id);
       if (!d) { setErr("Unknown example."); return; }
-      fetch(d.file).then((r) => r.json()).then((j) => { setReq(j.req); setJob({ id, kind: "connection_check", status: "done", progress: 1, message: "Done", result: j.result }); })
+      fetch(d.file).then((r) => r.json()).then((j) => { setReq(j.req); setArrivedDone(true); setJob({ id, kind: "connection_check", status: "done", progress: 1, message: "Done", result: j.result }); })
         .catch(() => setErr("Couldn't load the example."));
       return;
     }
-    try { setReq(JSON.parse(sessionStorage.getItem(`gf-req-${id}`) || "null")); } catch { /* none */ }
+    let rq: Req | null = null;
+    try { rq = JSON.parse(sessionStorage.getItem(`gf-req-${id}`) || "null"); } catch { /* none */ }
+    setReq(rq);
     let alive = true;
-    waitJob(id, (j) => alive && setJob(j)).catch((e) => alive && setErr(e.message));
+    waitJob(id, (j) => { if (!alive) return; setArrivedDone((v) => (v === null ? j.status !== "running" : v)); setJob(j); }, 450)
+      .catch((e) => alive && setErr(e.message));
     return () => { alive = false; };
   }, [id, example]);
 
+  // the network to play the run on: the one in the result, or the case with the connection added
+  useEffect(() => {
+    if (net || !job) return;
+    if (job.result?.case) { setNet(job.result.case); return; }
+    if (!req?.net) return;
+    const spec = job.kind === "site_ranking" || job.result?.kind === "ranking" ? { source: req.net.source }
+      : { source: req.net.source, connection: { ...req.conn, enabled: true } };
+    describe(spec).then(setNet).catch(() => { /* the step list still shows */ });
+  }, [job?.kind, !!job?.result, req]);
+
   if (err) return <Wrap><div className="banner bad">{err}</div><a className="btn" href="#/">← Back to the questions</a></Wrap>;
-  if (!job || job.status === "running") {
-    const p = job?.progress ?? 0;
+  const res = job?.result;
+  const run: RunInfo | undefined = res?.run;
+  const running = !job || job.status === "running";
+  const stages = running ? job?.stages || [] : run?.stages || job?.stages || [];
+  const withRun = !example && (running || !!run || (job?.status === "failed" && stages.length > 0));
+  const isRanking = res?.kind === "ranking" || job?.kind === "site_ranking";
+  const poi = isRanking ? null : res?.connection?.poi_bus ?? req?.conn?.poi_bus ?? null;
+  const ending = job?.status === "done" && res ? { verdict: res.verdict, text: res.verdict_text, headline: res.headline }
+    : job?.status === "failed" ? { verdict: "red", text: "Stopped", headline: "The engine stopped here: " + (job.error || "") } : null;
+  const show = (stage: string) => { setJump({ stage, n: Date.now() }); document.getElementById("run")?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+
+  const runView = withRun && (
+    <section className="section" id="run">
+      <div className="wrap">
+        <p className="eyebrow">/ {running ? "Running the checks" : job?.status === "failed" ? "Where it stopped" : "How the checks ran"} <i>· {req?.net?.label || res?.case_label || ""}</i></p>
+        {running && <><h2>Working on it…</h2><p className="lede" style={{ marginBottom: 18 }}>{job?.message || "Sending the question to the engine"}</p>
+          <div className="progress" style={{ marginBottom: 18 }}><i style={{ width: `${Math.max(4, (job?.progress ?? 0) * 100)}%` }} /></div></>}
+        <RunView c={net} stages={stages} live={running ? job?.live?.n1 ?? null : null} poi={poi} newKind={req?.conn?.type || res?.connection?.type}
+          limits={res?.limits} ending={ending} startAtEnd={!!arrivedDone} onReveal={() => setPlayed(true)} jump={jump}
+          engine={run?.engine} totalSeconds={run?.seconds} running={running} message={job?.message} />
+      </div>
+    </section>
+  );
+
+  if (running) return runView || null;
+  if (job!.status === "failed") {
     return (
-      <Wrap>
-        <p className="eyebrow">/ Running the checks</p>
-        <h2>Working on it…</h2>
-        <p className="lede">{job?.message || "Sending the question to the engine"}</p>
-        <div className="progress"><i style={{ width: `${Math.max(4, p * 100)}%` }} /></div>
-        <p className="note">Most checks take under a minute. You can leave this page open; it updates by itself.</p>
-      </Wrap>
+      <>
+        <Wrap>
+          <p className="eyebrow">/ Something went wrong</p>
+          <h2>We couldn't finish the checks</h2>
+          <div className="banner bad">{job!.error}</div>
+          <p className="body">This usually means the network file has a problem the engine could not work around, or the new connection makes the grid unsolvable. Try a smaller size or a different connection point.</p>
+          <div className="btn-row"><a className="btn" href="#/">← Back to the questions</a></div>
+        </Wrap>
+        {runView}
+      </>
     );
   }
-  if (job.status === "failed") {
-    return (
-      <Wrap>
-        <p className="eyebrow">/ Something went wrong</p>
-        <h2>We couldn't finish the checks</h2>
-        <div className="banner bad">{job.error}</div>
-        <p className="body">This usually means the network file has a problem the engine could not work around, or the new connection makes the grid unsolvable. Try a smaller size or a different connection point.</p>
-        <div className="btn-row"><a className="btn" href="#/">← Back to the questions</a></div>
-      </Wrap>
-    );
-  }
-  if (job.result?.kind === "ranking") return <Ranking r={job.result} req={req} example={example} refId={id} />;
-  return <Result r={job.result} req={req} example={example} refId={id} />;
+  const ready = played || arrivedDone || !withRun;
+  return (
+    <>
+      {runView}
+      {ready && (res.kind === "ranking"
+        ? <Ranking r={res} req={req} example={example} refId={id} hasRun={!!withRun} />
+        : <Result r={res} req={req} example={example} refId={id} hasRun={!!withRun} onShow={run ? show : undefined} />)}
+    </>
+  );
 }
 
 const VERD: Record<string, string> = { green: "Takes it", amber: "Partly", red: "No" };
 const LIMIT: Record<string, string> = { voltage: "voltage", overload: "overload", "no steady state": "doesn't solve" };
 
-function Ranking({ r, req, example, refId }: { r: any; req: Req | null; example?: boolean; refId?: string }) {
+function Ranking({ r, req, example, refId, hasRun }: { r: any; req: Req | null; example?: boolean; refId?: string; hasRun?: boolean }) {
   const [c, setC] = useState<Case | null>(null);
   useEffect(() => {
     if (!req?.net) return;
@@ -104,7 +145,8 @@ function Ranking({ r, req, example, refId }: { r: any; req: Req | null; example?
           </table>
         </div>
         <p className="note">{r.note}</p>
-        {c && <div style={{ marginTop: 22 }}><NetworkMap c={c} highlight={greens} /></div>}
+        {c && !hasRun && <div style={{ marginTop: 22 }}><NetworkMap c={c} highlight={greens} /></div>}
+        {r.run && <><h3 style={{ marginTop: 30 }}>How the engine ran this</h3><EngineCard run={r.run} /></>}
         <div className="btn-row">
           <a className="btn" href="#/">← Back to the questions</a>
           <button className="btn" onClick={() => window.print()}>Print or save as PDF</button>
@@ -119,7 +161,7 @@ function Wrap({ children }: { children: React.ReactNode }) {
   return <section className="section"><div className="wrap">{children}</div></section>;
 }
 
-function Result({ r, req, example, refId }: { r: any; req: Req | null; example?: boolean; refId?: string }) {
+function Result({ r, req, example, refId, hasRun, onShow }: { r: any; req: Req | null; example?: boolean; refId?: string; hasRun?: boolean; onShow?: (stage: string) => void }) {
   const c: Case = r.case;
   const conn = r.connection;
   const lim = r.limits;
@@ -181,7 +223,7 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
               <div className="check" key={ck.id}>
                 <span className={`st st-${ck.status}`}>{ck.status === "ok" ? "✓ " : ck.status === "fail" ? "✕ " : ck.status === "warn" ? "! " : "– "}{ST[ck.status]}</span>
                 <div>
-                  <h4>{ck.title}</h4>
+                  <h4>{ck.title}{onShow && ck.status !== "skip" && r.run?.stages?.some((s: any) => s.id === ck.id) && <button className="linkbtn show-map" onClick={() => onShow(ck.id)}>Show on map ↑</button>}</h4>
                   <p>{ck.sentence}</p>
                   {ck.figures?.length > 0 && (
                     <div className="figs">{ck.figures.map((f: any, i: number) => (
@@ -205,7 +247,7 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
         </div>
       </section>
 
-      <section className="section">
+      {!hasRun && <section className="section">
         <div className="wrap">
           <p className="eyebrow">/ Where it is</p>
           <p className="body" style={{ maxWidth: "70ch" }}>The new connection is shown in purple. Colours show each bus's voltage at normal load; red marks the spots where a limit is broken.</p>
@@ -213,7 +255,17 @@ function Result({ r, req, example, refId }: { r: any; req: Req | null; example?:
             <NetworkMap c={cMap} volts={volts} highlight={[conn.poi_bus]} newBus={c.conn_bus} newKind={conn.type} problems={problems} limits={lim} />
           </div>
         </div>
-      </section>
+      </section>}
+
+      {r.run && (
+        <section className="section">
+          <div className="wrap">
+            <p className="eyebrow">/ How the engine ran this</p>
+            <p className="body" style={{ maxWidth: "72ch" }}>Every step above was computed by the engine on the server, not estimated. Here is what it ran, how it solved each step, and how long each took.</p>
+            <EngineCard run={r.run} />
+          </div>
+        </section>
+      )}
 
       <section className="section">
         <div className="wrap">

@@ -1640,7 +1640,11 @@ AC_SCREEN_BUSES = 2000      # above this, AC N-1 runs the outages a DC screen ra
 
 
 def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 240.0,
-                    near_bus=None, hops: int = 3, n_screen: int = 20) -> dict:
+                    near_bus=None, hops: int = 3, n_screen: int = 20, live=None) -> dict:
+    """`live`, if given, is a shared dict (a multiprocessing Manager proxy) that receives each
+    outage's result as soon as it is solved, so a web page can follow the study as it runs."""
+    t_all = time.time()
+    feed = live          # (the name `live` is reused below for the in-service bus mask)
     lim = {**DEFAULT_SPEC["limits"], **(spec.get("limits") or {})}
     ss = build_system(spec)
     # real buses only: midpoints ANDES adds inside 3-winding transformers ('I_J_K') are left out
@@ -1669,9 +1673,10 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
         dev_b = np.maximum(lo - v_base, v_base - hi)
         return bad & (~base_bad | (dev > dev_b + 0.005))
 
-    def snapshot(label, kind, elem):
+    def snapshot(label, kind, elem, buses):
         conv = bool(ss.PFlow.converged)
-        row = dict(outage=label, kind=kind, element=_plain(elem), converged=conv)
+        row = dict(outage=label, kind=kind, element=_plain(elem), converged=conv, buses=buses,
+                   iterations=int(getattr(ss, "_nr_iters", ss.PFlow.niter or 0)))
         if conv:
             v = np.array(ss.Bus.v.v)
             live_b = (np.array(ss.Bus.u.v, dtype=float) > 0) & real_b
@@ -1728,7 +1733,8 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
             continue  # losing the new radial connection only disconnects the new plant/load
         if ss.Line.u.v[k]:
             outages.append(("Line", ss.Line.idx.v[k],
-                            f"{ss.Line.name.v[k]} ({ss.Line.bus1.v[k]}–{ss.Line.bus2.v[k]})", "line"))
+                            f"{ss.Line.name.v[k]} ({ss.Line.bus1.v[k]}–{ss.Line.bus2.v[k]})", "line",
+                            [_plain(ss.Line.bus1.v[k]), _plain(ss.Line.bus2.v[k])]))
     if include_gens:
         if screened is not None:     # the largest units only
             big = set(sorted(range(ss.PV.n), key=lambda k: -float(ss.PV.p0.v[k]) * float(ss.PV.u.v[k]))[:max(n_screen // 4, 5)])
@@ -1742,7 +1748,7 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
             if ss.PV.u.v[k]:
                 outages.append(("PV", ss.PV.idx.v[k],
                                 f"Generator {ss.PV.idx.v[k]} at bus {ss.PV.bus.v[k]} "
-                                f"({ss.PV.p0.v[k]*mva:.0f} MW)", "gen"))
+                                f"({ss.PV.p0.v[k]*mva:.0f} MW)", "gen", [_plain(ss.PV.bus.v[k])]))
     # --- islanding screen: an outage that cuts buses off from the slack is
     # reported as loss of supply/generation instead of being solved
     nb = ss.Bus.n
@@ -1770,7 +1776,25 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
     holder = {"ss": ss}
     t_start = time.time()
     skipped = 0
-    for model, idx, label, kind in outages:
+
+    def tell(done, row=None):
+        if row is not None:
+            row["seq"] = done
+        if feed is None:
+            return
+        try:
+            msg = dict(i=done, n=len(outages), t=round(time.time() - t_start, 2))
+            if row:
+                msg.update(outage=row["outage"], kind=row["kind"], buses=row.get("buses"), severity=row["severity"],
+                           v_min=row.get("v_min"), v_min_bus=row.get("v_min_bus"), max_loading=row.get("max_loading"),
+                           max_loading_line=row.get("max_loading_line"), note=row.get("note"))
+            feed["n1"] = msg
+        except Exception as e:  # noqa: BLE001 - following along is optional; the study goes on
+            import sys
+            print(f"[gridfold] live progress: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+    tell(0)
+    for n_done, (model, idx, label, kind, obuses) in enumerate(outages, 1):
         if time.time() - t_start > max_seconds:
             skipped += 1
             continue
@@ -1781,9 +1805,10 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
                 ll, lg = float(load_at[cut].sum()), float(gen_at[cut].sum())
                 sev = "high" if ll > 0.5 else ("medium" if lg > 0.5 else "ok")
                 results.append(dict(outage=label, kind=kind, element=_plain(idx), converged=None,
-                                    severity=sev, islanded=len(cut),
+                                    severity=sev, islanded=len(cut), buses=obuses,
                                     note=f"Islands {len(cut)} bus(es): {ll:.1f} MW load and "
                                          f"{lg:.1f} MW generation disconnected"))
+                tell(n_done, results[-1])
                 continue
         cur = holder["ss"]
         p_saved = _trip(cur, model, idx)
@@ -1798,7 +1823,8 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
             p_saved = _trip(cur, model, idx)
             solve_pf(cur, spec.get("pv2pq", True), spec=spec)
         ss = cur
-        snapshot(label, kind, idx)
+        snapshot(label, kind, idx, obuses)
+        tell(n_done, results[-1])
         _restore(cur, model, idx, p_saved)
         if not cur.PFlow.converged:
             nxt = build_system(spec)
@@ -1810,7 +1836,10 @@ def run_contingency(spec: dict, include_gens: bool = True, max_seconds: float = 
                                 r.get("v_min") or 0))
     counts = {s: sum(1 for r in results if r["severity"] == s) for s in order}
     out = dict(base=base["summary"], results=results, counts=counts, skipped=skipped,
-               rated=bool(np.any(rat > 0)))
+               rated=bool(np.any(rat > 0)), seconds=round(time.time() - t_all, 2),
+               method=(f"AC Newton-Raphson load flow for each of {len(outages)} outages, started from the base "
+                       f"solution (tolerance {ss.PFlow.config.tol:g} pu, generator reactive limits applied); "
+                       "outages that cut buses off are reported as islands without a solve"))
     if screened is not None:
         out["screen"] = (f"This case has {ss.Bus.n:,} buses, so the {len(screened)} branch outages that a DC screen of all "
                          f"{dcc['total']:,} ranks worst, and the {len(big or [])} largest units, were solved with AC. "
@@ -2034,9 +2063,13 @@ def _simulate(spec: dict, events: list[dict], tf: float = 10.0,
     if verdict == "stable":
         reasons.append("Machines stayed in synchronism and voltages recovered within the criteria.")
 
+    n_dyn = sum(ss.models[m].n for m in SYNC_GEN_MODELS + IBR_MODELS if m in ss.models)
+    method = (f"ANDES time-domain (RMS) simulation: implicit {ss.TDS.config.method} integration, "
+              f"step {float(ss.TDS.config.tstep) * 1000:.0f} ms (shortened around switching events), "
+              f"{float(tf):g} s simulated, {n_dyn} machine and inverter models")
     return dict(t=tt.round(4).tolist(), series=series, metrics=metrics,
                 verdict=verdict, reasons=reasons, freq=fn, events=events, tf=tf,
-                has_ibr=bool(ibr_names), notes=[])
+                has_ibr=bool(ibr_names), notes=[], method=method)
 
 
 # --------------------------------------------------------------------------

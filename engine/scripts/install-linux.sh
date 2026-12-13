@@ -51,6 +51,14 @@ EOT
   NEWTOKEN=1
 fi
 
+# 3b. Name this server on every result ("Run by GridFold engine ... on ..."): on Google Cloud, its machine type and zone
+MD="http://metadata.google.internal/computeMetadata/v1/instance"
+MT=$(curl -s -m 2 -H "Metadata-Flavor: Google" "$MD/machine-type" 2>/dev/null | awk -F/ '{print $NF}' || true)
+ZN=$(curl -s -m 2 -H "Metadata-Flavor: Google" "$MD/zone" 2>/dev/null | awk -F/ '{print $NF}' || true)
+if [ -n "$MT" ] && [ -n "$ZN" ] && ! grep -q '^ENGINE_HOST_LABEL=' "$ENVF"; then
+  echo "ENGINE_HOST_LABEL=\"Google Cloud $MT in $ZN, $(nproc) CPU cores\"" >> "$ENVF"
+fi
+
 # 4. Services: start at boot, restart if they stop
 for name in engine tunnel; do
   AFTER=""
