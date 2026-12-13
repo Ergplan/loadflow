@@ -69,3 +69,9 @@ About a minute. The New Zealand golden cases run only when you point at the clea
 ### National cases
 
 The Grid-India NR base case (v34, 13,417 buses) was the test case for large networks: it converts, solves in 10–20 s and every study runs on it (`python3 tools/studio_e2e.py --big <case.zip>` drives them all in the Studio). Such cases are uploaded through the Studio and stay in `~/gridfold-data/cases`; never copy planning data into this repository. One engine worker needs about 1 GB on these cases, up to 3 GB during a redispatch; with `GRIDFOLD_WORKERS=2` an 8 GB Mac mini is enough.
+
+### On a Linux server (Google Cloud VM)
+
+`engine/scripts/install-linux.sh` does what the Mac installer does on Debian or Ubuntu: Python packages, cloudflared, and two systemd services (`gridfold-engine`, `gridfold-tunnel`) that start at boot. The engine listens on localhost only; the tunnel reaches the website, so the server needs no inbound port. Settings live in `~/.gridfold/engine.env` on the server (the engine token, and optionally `ANTHROPIC_API_KEY`); logs in `~/gridfold-logs`, uploaded cases in `~/gridfold-data`.
+
+Useful commands on the server: `systemctl status gridfold-engine gridfold-tunnel`, `tail -f ~/gridfold-logs/engine.log`, and to update: `cd /work/loadflow && git pull && bash engine/scripts/install-linux.sh`.

@@ -1,8 +1,9 @@
 #!/bin/bash
-# Started by launchd. Opens a Cloudflare quick tunnel to the local engine and tells the
+# Started by launchd (Mac) or systemd (Linux). Opens a Cloudflare quick tunnel to the local engine and tells the
 # website its address (the address changes whenever the tunnel restarts).
 set -a; source "$HOME/.gridfold/engine.env"; set +a
-LOG="$HOME/Library/Logs/gridfold/cloudflared.log"
+LOGS="${GRIDFOLD_LOGS:-$HOME/Library/Logs/gridfold}"; mkdir -p "$LOGS"
+LOG="$LOGS/cloudflared.log"
 : > "$LOG"
 cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${ENGINE_PORT:-8070}" >>"$LOG" 2>&1 &
 CF=$!

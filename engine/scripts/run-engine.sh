@@ -1,5 +1,5 @@
 #!/bin/bash
-# Started by launchd. Runs the engine API on localhost only; the tunnel exposes it.
+# Started by launchd (Mac) or systemd (Linux). Runs the engine API on localhost only; the tunnel exposes it.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 set -a; source "$HOME/.gridfold/engine.env"; set +a
 cd "$HERE"
