@@ -6,9 +6,9 @@ import { get } from "@vercel/blob";
 
 let cached: { url: string; at: number } | null = null;
 
-async function engineUrl(): Promise<string | null> {
+async function engineUrl(fresh = false): Promise<string | null> {
   if (process.env.ENGINE_URL) return process.env.ENGINE_URL.replace(/\/$/, "");
-  if (cached && Date.now() - cached.at < 30_000) return cached.url;
+  if (!fresh && cached && Date.now() - cached.at < 30_000) return cached.url;
   if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
   try {
     // Private store: the tunnel address is readable only with the project's Blob token.
@@ -46,7 +46,16 @@ async function handle(request: Request): Promise<Response> {
   try {
     const init: RequestInit = { method: request.method, headers };
     if (request.method !== "GET" && request.method !== "HEAD") init.body = await request.arrayBuffer();
-    const r = await fetch(base + path, { ...init, signal: AbortSignal.timeout(55_000) });
+    let r = await fetch(base + path, { ...init, signal: AbortSignal.timeout(55_000) });
+    // 530: the tunnel this address belonged to is gone (the engine restarted and registered a new one)
+    if (r.status === 530 && !process.env.ENGINE_URL) {
+      const again = await engineUrl(true);
+      if (again && again !== base) r = await fetch(again + path, { ...init, signal: AbortSignal.timeout(55_000) });
+      else {
+        cached = null;
+        return Response.json({ error: "The calculation engine is restarting. Try again in a minute.", offline: true }, { status: 503 });
+      }
+    }
     const body = await r.arrayBuffer();
     const out: Record<string, string> = { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" };
     // national cases give results of several MB; compressed they stay well inside the function's 4.5 MB limit
@@ -58,7 +67,7 @@ async function handle(request: Request): Promise<Response> {
   } catch {
     cached = null;
     return Response.json(
-      { error: "The calculation engine did not answer. The Mac mini may be asleep or offline.", offline: true },
+      { error: "The calculation engine did not answer. Its server may be restarting or offline.", offline: true },
       { status: 503 },
     );
   }
